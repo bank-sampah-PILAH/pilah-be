@@ -50,3 +50,14 @@ class RoleSelectionTest(TestCase):
         self.assertEqual(self.user.role, "pengelola")
         self.assertEqual(self.user.roles, ["pengelola", "nasabah"])
         self.assertFalse(self.user.role_change_logs.exists())
+
+    def test_selecting_an_unassigned_role_is_rejected(self) -> None:
+        response = self.client.post(
+            "/api/v1/auth/select-role", {"role": "superadmin"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.data["code"], "role_not_assigned")
+        self.assertNotIn("access_token", response.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.role, "pengelola")
+        self.assertEqual(self.user.roles, ["pengelola", "nasabah"])
