@@ -1,5 +1,6 @@
 from django.test import TestCase
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from api.models import User
 from apps.authentication.services import AuthService
@@ -34,3 +35,18 @@ class RoleSelectionTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data.get("roles"), ["pengelola", "nasabah"])
         self.assertEqual(response.data["role"], "pengelola")
+
+    def test_selecting_nasabah_issues_role_scoped_tokens_without_mutating_account(self) -> None:
+        response = self.client.post(
+            "/api/v1/auth/select-role", {"role": "nasabah"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["user"]["role"], "nasabah")
+        self.assertEqual(response.data["user"]["roles"], ["pengelola", "nasabah"])
+        self.assertEqual(response.data["next_step"], "register_nasabah")
+        self.assertEqual(AccessToken(response.data["access_token"])["role"], "nasabah")
+        self.assertEqual(RefreshToken(response.data["refresh_token"])["role"], "nasabah")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.role, "pengelola")
+        self.assertEqual(self.user.roles, ["pengelola", "nasabah"])
+        self.assertFalse(self.user.role_change_logs.exists())
