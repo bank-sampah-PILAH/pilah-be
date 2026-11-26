@@ -39,6 +39,8 @@ class AuthService:
                 raise AuthServiceError(
                     "Peran tidak dimiliki akun.", code="role_not_assigned", status_code=403
                 )
+            if role == User.Role.SUPERADMIN and not is_app_superadmin_allowlisted(user.email):
+                raise AuthService._superadmin_not_allowlisted()
             return AuthService._session_response(user, is_new_user=False, active_role=role)
 
     @staticmethod
