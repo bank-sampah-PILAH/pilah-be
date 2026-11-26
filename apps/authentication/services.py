@@ -301,16 +301,19 @@ class AuthService:
         return AuthService._session_response(user, is_new_user=False)
 
     @staticmethod
-    def _session_response(user: User, *, is_new_user: bool) -> dict[str, Any]:
+    def _session_response(
+        user: User, *, is_new_user: bool, active_role: str | None = None
+    ) -> dict[str, Any]:
+        role = active_role if active_role is not None else user.role
         refresh = RefreshToken.for_user(user)
-        refresh["role"] = user.role
+        refresh["role"] = role
         access = refresh.access_token
         if user.bank_sampah_id:
             access["bank_sampah_id"] = str(user.bank_sampah_id)
-        access["role"] = user.role
+        access["role"] = role
         access["email"] = user.email
         bank = user.bank_sampah
-        state = AuthService.user_state(user)
+        state = AuthService.user_state(user, active_role=role)
         return {
             "access_token": str(access),
             "refresh_token": str(refresh),
@@ -327,7 +330,7 @@ class AuthService:
                 "jenis_kelamin": user.jenis_kelamin,
                 "tanggal_lahir": user.tanggal_lahir.isoformat() if user.tanggal_lahir else None,
                 "alamat": user.alamat,
-                "role": user.role,
+                "role": role,
                 "roles": list(user.roles),
                 "bank_sampah_id": str(user.bank_sampah_id) if user.bank_sampah_id else None,
                 "bank_sampah_nama": bank.nama if bank else None,

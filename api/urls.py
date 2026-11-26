@@ -22,6 +22,7 @@ from apps.authentication.views import (
     PasswordLoginView,
     RefreshTokenView,
     RoleChangeView,
+    SelectRoleView,
 )
 from apps.bank_sampah.views import (
     AcceptInviteView,
@@ -126,6 +127,7 @@ urlpatterns = [
     path("auth/refresh", RefreshTokenView.as_view(), name="auth-refresh"),
     path("auth/logout", LogoutView.as_view(), name="auth-logout"),
     path("auth/me", AuthMeView.as_view(), name="auth-me"),
+    path("auth/select-role", SelectRoleView.as_view(), name="auth-select-role"),
     path("onboarding/profile", CompleteProfileView.as_view(), name="onboarding-profile"),
     path("onboarding/role", RoleChangeView.as_view(), name="onboarding-role"),
     path(

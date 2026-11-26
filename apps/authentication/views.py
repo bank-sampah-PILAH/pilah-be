@@ -236,6 +236,16 @@ class AuthMeView(APIView):
         return Response(data)
 
 
+class SelectRoleView(APIView):
+    def post(self, request: Request) -> Response:
+        role = cast(Any, request.data).get("role")
+        return Response(
+            AuthService._session_response(
+                current_user(request), is_new_user=False, active_role=role
+            )
+        )
+
+
 class CompleteProfileView(APIView):
     permission_classes = [IsRegistrationRole]
     serializer_class = UserProfileSerializer
