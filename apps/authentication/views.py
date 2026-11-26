@@ -239,11 +239,10 @@ class AuthMeView(APIView):
 class SelectRoleView(APIView):
     def post(self, request: Request) -> Response:
         role = cast(Any, request.data).get("role")
-        return Response(
-            AuthService._session_response(
-                current_user(request), is_new_user=False, active_role=role
-            )
-        )
+        try:
+            return Response(AuthService.select_role(current_user(request), role))
+        except AuthServiceError as exc:
+            return _auth_service_error_response(exc)
 
 
 class CompleteProfileView(APIView):

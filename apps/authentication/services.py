@@ -32,6 +32,16 @@ class AuthServiceError(Exception):
 
 class AuthService:
     @staticmethod
+    def select_role(user: User, role: str) -> dict[str, Any]:
+        with transaction.atomic():
+            OnboardingService.lock_account(user)
+            if role not in user.roles:
+                raise AuthServiceError(
+                    "Peran tidak dimiliki akun.", code="role_not_assigned", status_code=403
+                )
+            return AuthService._session_response(user, is_new_user=False, active_role=role)
+
+    @staticmethod
     def register_with_google(registration_token: str, role: str) -> tuple[dict[str, Any], bool]:
         try:
             profile = cast(
