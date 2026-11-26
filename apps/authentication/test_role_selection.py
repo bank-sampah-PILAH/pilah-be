@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
@@ -69,3 +69,14 @@ class RoleSelectionTest(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.role, "pengelola")
         self.assertEqual(self.user.roles, ["pengelola", "nasabah"])
+
+    @override_settings(PILAH_SUPERADMIN_EMAILS=[], PILAH_REVIEW_SUPERADMIN_EMAILS=[])
+    def test_assigned_superadmin_still_requires_the_allowlist(self) -> None:
+        self.user.roles = ["pengelola", "nasabah", "superadmin"]
+        self.user.save(update_fields=["roles"])
+        response = self.client.post(
+            "/api/v1/auth/select-role", {"role": "superadmin"}, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.data["code"], "superadmin_not_allowlisted")
+        self.assertNotIn("access_token", response.data)
