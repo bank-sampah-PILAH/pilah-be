@@ -23,6 +23,7 @@ class AuthUserSerializer(serializers.ModelSerializer[Model]):
             "tanggal_lahir",
             "alamat",
             "role",
+            "roles",
             "bank_sampah_id",
             "bank_sampah_nama",
             "bank_sampah_status",
