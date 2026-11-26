@@ -1,12 +1,14 @@
-from django.test import TestCase, override_settings
-from rest_framework.test import APIClient
+from typing import Any
+
+from django.test import override_settings
+from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from api.models import BankSampah, Nasabah, User
 from apps.authentication.services import AuthService, AuthServiceError
 
 
-class RoleSelectionTest(TestCase):
+class RoleSelectionTest(APITestCase):
     def setUp(self) -> None:
         self.user = User.objects.create_user(
             email="multi-role@example.test",
@@ -50,7 +52,14 @@ class RoleSelectionTest(TestCase):
         self.assertFalse(self.user.role_change_logs.exists())
 
     def test_selection_requires_a_valid_role_field(self) -> None:
-        for body in ({}, {"role": ""}, {"role": None}, {"role": "unknown"}, {"role": []}):
+        payloads: list[dict[str, Any]] = [
+            {},
+            {"role": ""},
+            {"role": None},
+            {"role": "unknown"},
+            {"role": []},
+        ]
+        for body in payloads:
             with self.subTest(body=body):
                 response = self.client.post("/api/v1/auth/select-role", body, format="json")
                 self.assertEqual(response.status_code, 422)
