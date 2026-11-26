@@ -32,13 +32,14 @@ class AuthServiceError(Exception):
 
 class AuthService:
     @staticmethod
-    def select_role(user: User, role: str) -> dict[str, Any]:
+    def select_role(user: User, role: str, *, current_token: Any = None) -> dict[str, Any]:
         with transaction.atomic():
             OnboardingService.lock_account(user)
             if not user.is_active:
                 raise AuthServiceError(
                     "Akun tidak aktif.", code="account_inactive", status_code=401
                 )
+            token_role(user, current_token)
             if role not in user.roles:
                 raise AuthServiceError(
                     "Peran tidak dimiliki akun.", code="role_not_assigned", status_code=403

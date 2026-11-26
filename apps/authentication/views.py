@@ -245,7 +245,11 @@ class SelectRoleView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             return Response(
-                AuthService.select_role(current_user(request), serializer.validated_data["role"])
+                AuthService.select_role(
+                    current_user(request),
+                    serializer.validated_data["role"],
+                    current_token=request.auth,
+                )
             )
         except AuthServiceError as exc:
             return _auth_service_error_response(exc)
