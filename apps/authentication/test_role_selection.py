@@ -136,6 +136,14 @@ class RoleSelectionTest(APITestCase):
         self.assertEqual(response.status_code, 401)
         self.assertNotIn("access_token", response.data)
 
+    def test_account_deactivated_before_the_activation_lock_cannot_get_new_tokens(self) -> None:
+        User.objects.filter(pk=self.user.pk).update(is_active=False)
+        # The instance passed by authentication may have been read before deactivation.
+        with self.assertRaises(AuthServiceError) as rejected:
+            AuthService.select_role(self.user, "nasabah")
+        self.assertEqual(rejected.exception.code, "account_inactive")
+        self.assertEqual(rejected.exception.status_code, 401)
+
     def test_revoked_target_is_rejected_and_its_old_token_cannot_select_again(self) -> None:
         selected = self.client.post("/api/v1/auth/select-role", {"role": "nasabah"}, format="json")
         self.assertEqual(selected.status_code, 200)
