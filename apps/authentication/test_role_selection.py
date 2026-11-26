@@ -1,0 +1,30 @@
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from api.models import User
+from apps.authentication.services import AuthService
+
+
+class RoleSelectionTest(TestCase):
+    def setUp(self) -> None:
+        self.user = User.objects.create_user(
+            email="multi-role@example.test",
+            password="test-password",
+            email_verified=True,
+            role=User.Role.PENGELOLA,
+            roles=[User.Role.PENGELOLA, User.Role.NASABAH],
+            is_profile_complete=True,
+        )
+        self.client = APIClient()
+        self.original = AuthService._session_response(self.user, is_new_user=False)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.original['access_token']}")
+
+    def test_login_returns_assigned_roles_without_changing_primary_role(self) -> None:
+        response = self.client.post(
+            "/api/v1/auth/login",
+            {"email": self.user.email, "password": "test-password"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["user"].get("roles"), ["pengelola", "nasabah"])
+        self.assertEqual(response.data["user"]["role"], "pengelola")
