@@ -28,3 +28,9 @@ class RoleSelectionTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["user"].get("roles"), ["pengelola", "nasabah"])
         self.assertEqual(response.data["user"]["role"], "pengelola")
+
+    def test_session_restore_returns_assigned_roles(self) -> None:
+        response = self.client.get("/api/v1/auth/me")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data.get("roles"), ["pengelola", "nasabah"])
+        self.assertEqual(response.data["role"], "pengelola")
