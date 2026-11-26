@@ -93,3 +93,7 @@ class GoogleRegistrationSerializer(serializers.Serializer[Any]):
 
 class RoleChangeSerializer(serializers.Serializer[Any]):
     role = serializers.ChoiceField(choices=User.GOOGLE_REGISTRATION_ROLES)
+
+
+class RoleSelectionSerializer(serializers.Serializer[Any]):
+    role = serializers.ChoiceField(choices=User.Role.choices)

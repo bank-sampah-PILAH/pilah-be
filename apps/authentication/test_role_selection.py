@@ -55,8 +55,8 @@ class RoleSelectionTest(TestCase):
         for body in ({}, {"role": ""}, {"role": None}, {"role": "unknown"}, {"role": []}):
             with self.subTest(body=body):
                 response = self.client.post("/api/v1/auth/select-role", body, format="json")
-                self.assertEqual(response.status_code, 400)
-                self.assertIn("role", response.data)
+                self.assertEqual(response.status_code, 422)
+                self.assertIn("role", response.data["errors"])
                 self.assertNotIn("access_token", response.data)
 
     def test_selecting_an_unassigned_role_is_rejected(self) -> None:

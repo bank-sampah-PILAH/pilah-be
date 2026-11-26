@@ -22,6 +22,7 @@ from apps.authentication.serializers import (
     PasswordLoginSerializer,
     RefreshTokenSerializer,
     RoleChangeSerializer,
+    RoleSelectionSerializer,
     UserProfileSerializer,
 )
 from apps.authentication.services import (
@@ -237,10 +238,15 @@ class AuthMeView(APIView):
 
 
 class SelectRoleView(APIView):
+    serializer_class = RoleSelectionSerializer
+
     def post(self, request: Request) -> Response:
-        role = cast(Any, request.data).get("role")
+        serializer = RoleSelectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         try:
-            return Response(AuthService.select_role(current_user(request), role))
+            return Response(
+                AuthService.select_role(current_user(request), serializer.validated_data["role"])
+            )
         except AuthServiceError as exc:
             return _auth_service_error_response(exc)
 
