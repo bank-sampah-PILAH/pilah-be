@@ -1,11 +1,12 @@
 from typing import Any
+from unittest.mock import patch
 
 from django.test import override_settings
 from rest_framework.test import APIClient, APITestCase
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from api.models import BankSampah, Nasabah, User
-from apps.authentication.services import AuthService, AuthServiceError
+from apps.authentication.services import AuthService, AuthServiceError, OnboardingService
 
 
 class RoleSelectionTest(APITestCase):
@@ -143,6 +144,23 @@ class RoleSelectionTest(APITestCase):
             AuthService.select_role(self.user, "nasabah")
         self.assertEqual(rejected.exception.code, "account_inactive")
         self.assertEqual(rejected.exception.status_code, 401)
+
+    def test_bearer_role_revoked_after_authentication_is_rechecked_under_lock(self) -> None:
+        token = AccessToken.for_user(self.user)
+        token["role"] = "nasabah"
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        lock_account = OnboardingService.lock_account
+
+        def revoke_before_lock(user: User) -> None:
+            User.objects.filter(pk=user.pk).update(roles=["pengelola"])
+            lock_account(user)
+
+        with patch.object(OnboardingService, "lock_account", side_effect=revoke_before_lock):
+            response = self.client.post(
+                "/api/v1/auth/select-role", {"role": "pengelola"}, format="json"
+            )
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("access_token", response.data)
 
     def test_revoked_target_is_rejected_and_its_old_token_cannot_select_again(self) -> None:
         selected = self.client.post("/api/v1/auth/select-role", {"role": "nasabah"}, format="json")
