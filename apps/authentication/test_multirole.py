@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.db import connection, models
+from django.db.backends.postgresql.base import DatabaseWrapper as PostgresDatabaseWrapper
 from django.test import TestCase
 from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory
@@ -14,6 +15,30 @@ from shared_kernel.permissions import IsNasabah, IsPengelola
 
 
 class AssignedRolesTest(TestCase):
+    def test_native_containment_query_binds_assigned_roles_without_primary_role_filter(
+        self,
+    ) -> None:
+        postgres = PostgresDatabaseWrapper(
+            {"ENGINE": "django.db.backends.postgresql", "NAME": "query_compilation_only"},
+            alias="role_query_compilation",
+        )
+        for role in (User.Role.PENGELOLA, User.Role.NASABAH, "nasabah' OR 1=1 --"):
+            with (
+                self.subTest(role=role),
+                patch.object(connection.features, "supports_json_field_contains", True),
+            ):
+                # Compile with Django's PostgreSQL backend without opening a database
+                # connection. SQLite's fallback is exercised against real rows below.
+                queryset = User.objects.with_role(role)
+                sql, params = queryset.query.get_compiler(connection=postgres).as_sql()
+
+                where = sql.split(" WHERE ", 1)[1]
+                self.assertIn('"roles" @> %s', where)
+                self.assertNotIn('"role"', where)
+                self.assertNotIn(role, where)
+                self.assertEqual(len(params), 1)
+                self.assertEqual(getattr(params[0], "obj", None), [role])
+
     def test_session_restore_keeps_bearer_role_and_state_after_primary_role_correction(
         self,
     ) -> None:
