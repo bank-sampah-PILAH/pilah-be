@@ -41,6 +41,8 @@ from apps.waste_catalog.services import catat_harga
 CONFIRMATION = "PIL-393-STAGING-ONLY"
 CUSTOMERS = 1000
 HISTORY = 10000
+FIXTURE_ACCOUNT_COUNT = 30
+FIXTURE_STAFF_COUNT = 21
 PRICE = Decimal(2500)
 
 
@@ -217,7 +219,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def user_ids(run_id: str) -> list[UUID]:
-        return [fixture_id(run_id, "user", index) for index in range(30)]
+        return [fixture_id(run_id, "user", index) for index in range(FIXTURE_ACCOUNT_COUNT)]
 
     def check_owner(self, run_id: str) -> None:
         bank_id = fixture_id(run_id, "bank")
@@ -232,7 +234,7 @@ class Command(BaseCommand):
             .exclude(dicatat_oleh_id__in=self.user_ids(run_id))
             .exists()
             or users.exclude(pk__in=self.user_ids(run_id)).exists()
-            or fixture_users.count() != 30
+            or fixture_users.count() != FIXTURE_ACCOUNT_COUNT
             or fixture_users.exclude(bank_sampah__isnull=True)
             .exclude(bank_sampah_id=bank_id)
             .exists()
@@ -256,8 +258,8 @@ class Command(BaseCommand):
         password_hash = make_password(password)
         accounts = []
         users = []
-        for index in range(30):
-            role = User.Role.PENGELOLA if index < 21 else User.Role.NASABAH
+        for index in range(FIXTURE_ACCOUNT_COUNT):
+            role = User.Role.PENGELOLA if index < FIXTURE_STAFF_COUNT else User.Role.NASABAH
             email = f"user-{index:02d}@{run_id}.load.invalid"
             user = User(
                 id=fixture_id(run_id, "user", index),
@@ -277,8 +279,8 @@ class Command(BaseCommand):
                     "email": email,
                     "password": password,
                     "role": role,
-                    "nasabah_id": str(fixture_id(run_id, "nasabah", index - 21))
-                    if index >= 21
+                    "nasabah_id": str(fixture_id(run_id, "nasabah", index - FIXTURE_STAFF_COUNT))
+                    if index >= FIXTURE_STAFF_COUNT
                     else None,
                 }
             )
@@ -287,11 +289,11 @@ class Command(BaseCommand):
             Nasabah(
                 id=fixture_id(run_id, "nasabah", index),
                 bank_sampah=bank,
-                user=users[index + 21] if index < 9 else None,
+                user=users[index + FIXTURE_STAFF_COUNT] if index < 9 else None,
                 nomor=f"LOAD{index:04d}",
                 nama=f"Load Nasabah {index:04d}",
                 no_hp=f"+6280000{index:06d}",
-                email=users[index + 21].email
+                email=users[index + FIXTURE_STAFF_COUNT].email
                 if index < 9
                 else f"member-{index}@{run_id}.load.invalid",
                 alamat="Synthetic test address",
@@ -327,9 +329,11 @@ class Command(BaseCommand):
             "history": HISTORY,
             "recipient_ids": [str(member.id) for member in members],
             "staff_ids": [account["id"] for account in accounts if account["role"] == "pengelola"],
-            "edit_transaction_ids": [str(fixture_id(run_id, "history", i)) for i in range(21)],
+            "edit_transaction_ids": [
+                str(fixture_id(run_id, "history", i)) for i in range(FIXTURE_STAFF_COUNT)
+            ],
             "void_transaction_ids": [
-                str(fixture_id(run_id, "history", 1000 + i)) for i in range(21)
+                str(fixture_id(run_id, "history", 1000 + i)) for i in range(FIXTURE_STAFF_COUNT)
             ],
             "accounts": accounts,
         }
@@ -382,7 +386,7 @@ class Command(BaseCommand):
         PengurusDikeluarkan.objects.filter(bank_sampah_id=bank_id).delete()
 
     def restore_team(self, run_id: str, bank_id: UUID) -> None:
-        staff_ids = [fixture_id(run_id, "user", index) for index in range(21)]
+        staff_ids = [fixture_id(run_id, "user", index) for index in range(FIXTURE_STAFF_COUNT)]
         staff = User.objects.filter(pk__in=staff_ids, role=User.Role.PENGELOLA, is_active=True)
         if staff.count() != len(staff_ids):
             raise CommandError("Fixture team changed unexpectedly; refusing reset")
@@ -399,7 +403,7 @@ class Command(BaseCommand):
                 id=fixture_id(run_id, "history", index),
                 bank_sampah_id=bank_id,
                 nasabah_id=fixture_id(run_id, "nasabah", index % CUSTOMERS),
-                dicatat_oleh_id=fixture_id(run_id, "user", index % 21),
+                dicatat_oleh_id=fixture_id(run_id, "user", index % FIXTURE_STAFF_COUNT),
                 tanggal=now - timedelta(days=1 + index % 365),
                 total_nilai=PRICE,
                 catatan=f"PIL-393 baseline {run_id}",
@@ -485,7 +489,7 @@ class Command(BaseCommand):
             errors.append(f"Expected {expected_payouts} payouts, found {payouts}")
         if (
             members.count() != CUSTOMERS
-            or User.objects.filter(bank_sampah_id=bank_id).count() != 30
+            or User.objects.filter(bank_sampah_id=bank_id).count() != FIXTURE_ACCOUNT_COUNT
         ):
             errors.append("Fixture account/customer count changed")
 
@@ -515,6 +519,7 @@ class Command(BaseCommand):
             .exists()
         ):
             errors.append("Cross-bank payout recipient found")
+        # Edits preserve a legacy setoran's missing key; that does not make it a new write.
         if (
             rows.exclude(catatan=f"PIL-393 baseline {run_id}")
             .filter(idempotency_key__isnull=True)
@@ -557,7 +562,6 @@ class Command(BaseCommand):
             )
             if balances.get(member_id, Decimal(0)) != expected:
                 errors.append(f"Incorrect balance for {member_id}")
-                break
 
     @staticmethod
     def telemetry() -> dict[str, Any]:
