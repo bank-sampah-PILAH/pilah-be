@@ -93,9 +93,7 @@ class SeedStagingDualRoleAccountTests(TestCase):
         self.assertEqual(user.bank_sampah_id, TWO_BANK_MANAGED_BANK_ID)
         self.assertEqual(sorted(user.roles), ["nasabah", "pengelola"])
         self.assertEqual(
-            set(
-                Nasabah.objects.filter(user=user).values_list("bank_sampah_id", flat=True)
-            ),
+            set(Nasabah.objects.filter(user=user).values_list("bank_sampah_id", flat=True)),
             {REVIEW_OWN_BANK_ID, DUAL_ROLE_BANK_ID},
         )
 
@@ -125,9 +123,7 @@ class SeedStagingDualRoleAccountTests(TestCase):
 
         self.assertEqual(set(User.objects.values_list("pk", flat=True)), before["users"])
         self.assertEqual(set(BankSampah.objects.values_list("pk", flat=True)), before["banks"])
-        self.assertEqual(
-            set(Nasabah.objects.values_list("pk", flat=True)), before["memberships"]
-        )
+        self.assertEqual(set(Nasabah.objects.values_list("pk", flat=True)), before["memberships"])
         self.assertEqual(Nasabah.objects.filter(user__email=TWO_BANK_EMAIL).count(), 2)
 
     def test_a_missing_exemption_entry_skips_instead_of_failing_the_deploy(self) -> None:
@@ -159,9 +155,7 @@ class SeedStagingDualRoleAccountTests(TestCase):
             with self.subTest(message=message):
                 with override_settings(**settings_override):
                     with self.assertRaisesMessage(CommandError, message):
-                        call_command(
-                            "seed_staging_dual_role_account", f"--confirm={confirmation}"
-                        )
+                        call_command("seed_staging_dual_role_account", f"--confirm={confirmation}")
         self.assertFalse(User.objects.filter(email__in=FIXTURE_EMAILS).exists())
 
     def test_a_real_account_is_never_rewritten_into_a_fixture(self) -> None:

@@ -162,9 +162,7 @@ class Command(BaseCommand):
                     alamat=TWO_BANK_ADDRESS,
                 )
 
-        self.stdout.write(
-            self.style.SUCCESS("Staging PIL-492 dual-role QA accounts are ready.")
-        )
+        self.stdout.write(self.style.SUCCESS("Staging PIL-492 dual-role QA accounts are ready."))
 
     @staticmethod
     def _validate_runtime(confirmation: str) -> None:
