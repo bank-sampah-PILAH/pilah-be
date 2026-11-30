@@ -1,6 +1,6 @@
-# Staging concurrency checks for PIL-443, PIL-444 and PIL-445
+# PILAH concurrency checks
 
-## PIL-529 scope and blockers
+## PIL-530 production rerun
 
 `journeys.js` now includes isolated synthetic-data checks for operational period
 reports and Excel export, Nasabah statement PDF, setoran correction/void,
@@ -9,13 +9,45 @@ management is included because CPBI-36 (PIL-508) is Done. Nasabah registration
 and role-change write journeys remain intentionally absent until CPBI-02 and
 CPBI-12 are Done.
 
-PIL-528 is still Todo. Do not run production load tests or production writes;
-PIL-529 smoke/load execution against its production synthetic dataset remains
-blocked until PIL-528 prepares that dataset and target-speed agreement. This
-change was validated with local tests only. No production endpoint was probed
-and no remote fixture, account, draft, payout, setoran, or team record was
-created. Run the one-user smoke only against the approved synthetic data after
-PIL-528; never use a real customer or bank.
+The approved rerun uses the `minimal` fixture profile for a maximum of 30 users.
+PIL-528 remains open for its deferred full-volume dataset (1,000 members and
+10,000 historical setoran); the minimal profile is not evidence for that volume.
+This PR adds the production opt-in and guards but does not execute production
+traffic. The production run stays gated on rotating credentials that were
+accidentally exposed during an earlier inspection, then completing this preflight
+and reconfirming the run time. The original approved slot has passed; the operator
+selected tonight after preflight passes as an exception to PIL-530's midnight-WIB
+default.
+
+The profile creates 21 Pengurus accounts, 9 Nasabah accounts, 21 synthetic
+recipient records, and 1,029 historical setoran. The 21 recipient records allow
+the 21 Pengurus burst to write to separate members; 1,029 divides evenly over
+21 balances and covers every reserved edit and void transaction ID. The normal
+`full` profile remains 1,000 members and 10,000 historical setoran for local or
+staging runs.
+
+The production runner requires `--production`, the exact
+`--confirm-production=PIL-530-PRODUCTION-ONLY`, and `--profile=minimal`. Before
+any production API or database access it checks the exact GCP project, region,
+Cloud Run service, 100% traffic on the latest ready revision, service URL, Cloud
+SQL instance, database, database user, and production settings. The service
+description is captured in memory because it contains environment values; output
+and reports retain only sanitized deployment metadata. It obtains the database
+password in memory for a local Django management command through the Cloud SQL
+Auth Proxy. It never writes that password to a file or command argument. Install
+the official `cloud-sql-proxy` v2 binary and authenticate `gcloud` before the
+run. Production actions fail closed if any target check fails.
+
+Fixture phone fields use unique `LOAD-...` placeholders because the schema
+requires unique, non-null values. The load journeys never call the `notify-wa`
+endpoint, do not tap a send-receipt action, and create no device tokens. Payout
+confirmation uses the internal `tunai` ledger path; it does not trigger an
+external payment provider. If the deployed client or backend behavior differs
+from this checked-in flow, skip that journey and report it as not tested.
+
+The run is limited to the 10/20/30 matrix and setoran bursts described below.
+Keep role switching and Nasabah web out of scope. Only a real-client probe may
+run alongside the matching k6 tier, with one virtual user reserved for it.
 
 The source has no create action on `PencairanViewSet`, so direct `POST
 /pencairan` is not implemented. The supported create flow in this checkout is
@@ -56,18 +88,19 @@ Use Python/backend dependencies, k6 **2.3.0**, and authenticated `flyctl`.
 Download k6 from Grafana's official GitHub release and verify its release checksum.
 Run the commands below from the backend repository. Use a fresh lowercase run ID.
 
-The command refuses production, allows local development targets, and permits
-staging writes only when `PILAH_STAGING_DB_HOST` exactly matches `DB_HOST` (both
-must identify the staging Neon database). Configure that non-secret allowlist
-independently in the staging environment; a generic `.neon.tech` host is not enough.
-It creates a dedicated named bank and never invokes global reset/flush.
-It creates 21 Pengurus accounts, 9 Nasabah accounts, 1,000 memberships, and
-10,000 historical setoran. The first nine memberships belong to Nasabah users.
-Each baseline transaction is 1 kg at Rp 2,500, yielding Rp 25,000 per membership.
-Historical prices are seeded through the existing price service.
+Local and staging targets retain their existing guards. Staging writes are
+permitted only when `PILAH_STAGING_DB_HOST` exactly matches `DB_HOST`, both
+identifying the staging Neon database. A generic `.neon.tech` host is not enough.
+Fixture IDs are deterministic from the run ID; a dedicated named bank is created,
+and the command never invokes global reset/flush. The full profile creates 21
+Pengurus accounts, 9 Nasabah accounts, 1,000 memberships and 10,000 historical
+setoran. The minimal profile reduces memberships and history as described above.
+The first nine memberships belong to Nasabah users. Every baseline transaction
+is 1 kg at Rp 2,500. Historical prices use the existing price service.
 
-On a normal deployment the management command ships with the backend. For an
-unmerged validation run, warm `/healthz`, then upload only the management helper for initial seeding:
+The staging-only helper upload flow remains available for staging fixtures. Do
+not use this flow for the production rerun; use the guarded runner after all
+production preflight gates pass.
 
 ```bash
 curl --fail https://pilah-be-staging.fly.dev/healthz
@@ -75,13 +108,13 @@ flyctl ssh sftp put --app pilah-be-staging api/management/commands/load_test_dat
 flyctl ssh console --app pilah-be-staging -C 'python manage.py load_test_data seed --run-id=example-run --confirm=PIL-393-STAGING-ONLY --manifest=/tmp/pil393-accounts.json'
 ```
 
-Confirm the staging DB host is distinct from production before seeding. Production
-currently uses Cloud SQL; Fly staging uses Neon. Do not change either deployment's
-capacity before measuring its baseline. Avoid concurrent deployments or UAT writes
-to the synthetic bank. Unmerged helpers uploaded to a VM can disappear on stop/restart. The runner sends
-its own local fixture and monitor source through SSH for reset/audit/telemetry, so
-those actions survive restarts and use the checksummed source being tested. It
-does not change deployment capacity or require a public testing endpoint.
+Confirm the staging DB host is distinct from production before staging writes.
+Production uses Cloud SQL; Fly staging uses Neon. Do not change deployment
+capacity before measuring a baseline. Avoid concurrent deployments or UAT writes
+to the synthetic bank. Unmerged helpers uploaded to a VM can disappear on
+restart. The runner sends its local fixture and monitor source through SSH for
+staging reset/audit/telemetry; it does not change capacity or require a public
+testing endpoint.
 
 The remote manifest is owner-only and contains passwords. Download it into a
 private directory outside all repositories, then authenticate real sessions:
@@ -114,7 +147,7 @@ Every required measured action must have at least one sample; an empty percentil
 cannot produce a passing result.
 
 `smoke` measures one Pengurus and one Nasabah separately for one minute each.
-`matrix` runs 10, 20, then 30 users twice each: a one-minute ramp and five minutes
+`matrix` runs 10, 20, then 30 users three times each: a one-minute ramp and five minutes
 steady, followed by a graceful stop. Ordinary pauses are 3–8 seconds; preparing a
 setoran takes 15–30 seconds. One existing Pengurus VU measures permitted logins.
 `burst` releases Pengurus saves at one common timestamp while Nasabah read. Both
@@ -134,8 +167,9 @@ must be new, preventing accidental result overwrites. Use `--users 10` (or 20/30
 repeat an investigated level in a new output directory. No notification delivery
 endpoint is called. HTTP redirects are disabled.
 
-Thresholds apply per action to the steady period: reads p95 ≤1 second; setoran and
-login p95 ≤2 seconds; unexpected failures <1%; integrity faults zero. All HTTP or
+Thresholds apply per action to the steady period: reads p95 <1 second; writes and
+login p95 <2 seconds; reports and exports p95 <5 seconds; unexpected failures <1%;
+integrity faults zero. All HTTP or
 business failures abort the current trial conservatively. Investigate before
 escalating. A failed or untested level must never be reported as passing. Baseline
 and burst percentiles with few samples are diagnostic, not strong statistical claims.
@@ -163,16 +197,22 @@ identify generator saturation. Record physical runner location/network separatel
 its operating system/timezone does not establish its network region.
 
 The staging monitor reads guest CPU/memory and PostgreSQL connections/lock waits
-at 15-second intervals. A short lock may occur between samples. Missing/empty
-telemetry is unavailable evidence, never zero utilization. Before/after Machine
-configuration/events help identify restarts; snapshots alone are not CPU usage.
-The monitor exits within seven minutes even if its SSH connection is interrupted.
+at 15-second intervals. A short lock may occur between samples. Production
+snapshots query Cloud Monitoring for Cloud Run CPU, memory, instance count,
+requests/latency, and Cloud SQL CPU, memory, connections and waits. These metrics
+may arrive late; take a final `snapshot` after the measurement window to capture
+delayed samples. Cloud Run services do not expose a direct restart counter, so
+the report marks restarts unavailable rather than zero. Missing/empty telemetry
+is unavailable evidence, never zero utilization. Before/after machine or revision
+configuration alone is not CPU usage. The staging monitor exits within seven
+minutes even if its SSH connection is interrupted.
 
 ## Actual client probes
 
-Use **playwright-cli** for Pengurus web and **agent-device** for native Pengurus
-and Nasabah. Native needs a matching staging Android build/device; responsive web
-emulation does not verify native behavior. Nasabah web is unsupported.
+Use **playwright-cli** for the Pengurus web probe and **agent-device** for the
+Nasabah Android probe. Use the released production Android build and record its
+version, device and OS; responsive web emulation does not verify native behavior.
+Nasabah web is unsupported.
 
 ```bash
 python tests/load/run.py probe --users 10 --probe-role pengelola --probe-writes 1 --accounts /tmp/pil393-private/accounts.json --run-id example-run --output /tmp/pil393-probe-web
@@ -180,12 +220,39 @@ python tests/load/run.py probe --users 10 --probe-role pengelola --probe-writes 
 
 This reserves the last selected account of that role for the real client: Pengurus
 index 6/13/20 or Nasabah index 23/26/29 in the manifest, for 10/20/30 respectively.
-Run one actual client at a time. During the steady period, measure from click/tap to
-visible data or saved confirmation for search, setoran, jadwal and riwayat; Nasabah
-checks balance, jadwal and personal riwayat. Use 1 kg of the fixture waste type.
-Stop at saved confirmation; do not send a WhatsApp receipt. Declare the expected actual-client
-write count with `--probe-writes` (one in this example); Nasabah read-only probes use
-zero. The runner adds it to acknowledged k6 creates when auditing persisted counts.
+Run one actual client at a time beside the probe command so total load remains at
+the target. During the steady period, measure from click/tap to visible data or
+saved confirmation for search, setoran, jadwal and riwayat; Nasabah checks balance,
+jadwal and personal riwayat. Use 1 kg of the fixture waste type. Stop at saved
+confirmation; do not call `notify-wa` or send a WhatsApp receipt. Declare the
+expected actual-client write count with `--probe-writes` (one in this example);
+Nasabah read-only probes use zero. The runner adds it to acknowledged k6 creates
+when auditing persisted counts.
+
+For production, add `--production --confirm-production PIL-530-PRODUCTION-ONLY
+--profile minimal` to every action. Do not pass a production URL; the runner reads
+the exact current URL from the verified Cloud Run service. Seed the new fixture
+once, authenticate accounts at the existing 16-second pace, then smoke before each
+load tier. Use a separate new output directory per action:
+
+```bash
+mkdir -m 700 /tmp/pil530-private
+python tests/load/run.py seed --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/seed
+python tests/load/run.py auth --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/auth
+python tests/load/run.py smoke --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/smoke-10
+python tests/load/run.py matrix --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --users 10 --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/matrix-10
+python tests/load/run.py smoke --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/smoke-20
+python tests/load/run.py matrix --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --users 20 --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/matrix-20
+python tests/load/run.py smoke --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/smoke-30
+python tests/load/run.py matrix --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --users 30 --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/matrix-30
+python tests/load/run.py burst --production --confirm-production PIL-530-PRODUCTION-ONLY --profile minimal --users 10 --accounts /tmp/pil530-private/accounts.json --run-id pil530-evening --output /tmp/pil530-results/burst-10
+```
+
+Repeat the burst command at `--users 20` and `--users 30` with new output paths.
+The burst action runs separate and shared recipients three times each for that
+level. Stop on any integrity, isolation or real-user effect; do not continue to a
+higher tier after a failed smoke or load level. Repeat the web and Android probe
+for each tier while one virtual user is reserved.
 
 Record client build/revision, device/emulator and OS, viewport/browser, network,
 runner location, UTC start/end, individual timings, and errors. Target ≤3 seconds
@@ -194,9 +261,10 @@ screenshots/recordings and review usability with Tristan before closing PIL-446.
 
 ## Report and clean up
 
-PIL-447's report should include each level and repeat, role mix, dataset, thresholds,
+PIL-531's report should include each level and repeat, role mix, dataset, thresholds,
 per-action samples/latency/failures, throughput, integrity, telemetry, actual-client
-observations and evidence paths. Identify the highest passing level separately for
+observations and evidence paths. Record the evening-window exception to the
+midnight-WIB default. Identify the highest passing level separately for
 realistic activity and bursts. Link measured bottlenecks to fixes or follow-ups and
 repeat affected tests. Note cold starts separately from warm capacity. Never infer
 production capacity or capacity above 30 from these runs.
@@ -215,6 +283,11 @@ are not recycled or deleted by cleanup. An archived run cannot be reset; use a f
 run ID for another trial. Remove the private manifests and test browser/device sessions
 after cleanup. Do not commit credentials, raw artifacts, local databases, or temporary
 helper uploads.
+For the production run, pass `--production --confirm-production
+PIL-530-PRODUCTION-ONLY --profile minimal` to both `audit` and `cleanup`, and use the
+same run ID and account manifest. Reconcile the final audit before cleanup and retain
+its sanitized result with the report. The immutable archived bank and price history
+remain as documented residual records.
 For local validation, set DJANGO_DEBUG=true, PILAH_ENVIRONMENT=local and a disposable DB;
 run the harness with that environment's Python interpreter and use the loopback API
 URL. Local fixture actions use the same Python interpreter as the harness.

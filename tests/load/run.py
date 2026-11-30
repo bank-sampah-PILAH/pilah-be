@@ -1,4 +1,4 @@
-"""Run PIL-393 locally or on Fly staging; all credentials stay in private files."""
+"""Run PIL-393 locally, on Fly staging, or through PIL-530's guarded opt-in."""
 
 import argparse
 import hashlib
@@ -13,13 +13,41 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+LOAD_DIR = Path(__file__).resolve().parent
+if str(LOAD_DIR) not in sys.path:
+    sys.path.insert(0, str(LOAD_DIR))
+
+from production import (  # noqa: E402
+    API_CONFIRMATION as PRODUCTION_CONFIRMATION,
+)
+from production import (  # noqa: E402
+    INSTANCE as PRODUCTION_INSTANCE,
+)
+from production import (  # noqa: E402
+    ProductionDeployment,
+    collect_metrics,
+    describe_production_service,
+    production_database_environment,
+)
 
 STAGING = "https://pilah-be-staging.fly.dev/api/v1"
 APP = "pilah-be-staging"
 CONFIRMATION = "PIL-393-STAGING-ONLY"
-FIXTURE_ACTIONS = {"reset": "reset", "audit": "audit", "cleanup": "cleanup"}
+FIXTURE_ACTIONS = {"seed": "seed", "reset": "reset", "audit": "audit", "cleanup": "cleanup"}
+K6_ENVIRONMENT_KEYS = (
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+)
 
 
 def target_url(value: str) -> str:
@@ -49,8 +77,40 @@ def private_write(path: Path, data: dict[str, Any]) -> None:
         json.dump(data, output, indent=2)
 
 
-def authenticate(path: Path, base: str, interval: float = 16) -> None:
-    base = target_url(base)
+def sanitize_fixture_result(data: Any, run_id: str, action: str) -> dict[str, Any]:
+    if not isinstance(data, dict) or data.get("run_id") != run_id:
+        raise RuntimeError(f"Fixture {action} returned a mismatched run ID")
+    allowed_fields = {
+        "run_id",
+        "customers",
+        "history",
+        "fixture_profile",
+        "new_writes",
+        "payout_drafts",
+        "payouts",
+        "integrity_errors",
+        "cleaned",
+        "retained_immutable_prices",
+        "archived_bank_id",
+        "connections",
+        "active",
+        "waiting_for_lock",
+        "database_metrics",
+    }
+    return {key: value for key, value in data.items() if key in allowed_fields}
+
+
+def authenticate(
+    path: Path,
+    base: str,
+    interval: float = 16,
+    deployment: ProductionDeployment | None = None,
+) -> None:
+    if deployment is not None:
+        if base != deployment.api_base:
+            raise ValueError("Login target does not match the verified production service")
+    else:
+        base = target_url(base)
     # The operator supplies a private local credential manifest.
     manifest = json.loads(path.read_text())  # NOSONAR(S8707)
     for index, account in enumerate(manifest["accounts"]):
@@ -94,7 +154,16 @@ def fixture(
         action = FIXTURE_ACTIONS[action]
     except KeyError:
         raise ValueError("Unsupported fixture action") from None
-    base_url = target_url(args.base_url)
+    production = getattr(args, "production", False)
+    deployment: ProductionDeployment | None = getattr(args, "_production_deployment", None)
+    if production:
+        if deployment is None:
+            raise RuntimeError("Production fixture access requires a completed preflight")
+        base_url = deployment.api_base
+    else:
+        base_url = target_url(args.base_url)
+    if action == "seed" and base_url == STAGING:
+        raise ValueError("Fixture seeding through Fly staging is not supported by this runner")
     if base_url == STAGING:
         with urllib.request.urlopen(
             STAGING.removesuffix("/api/v1") + "/healthz", timeout=45
@@ -109,8 +178,14 @@ def fixture(
         "--run-id",
         run_id,
         "--confirm",
-        CONFIRMATION,
+        PRODUCTION_CONFIRMATION if production else CONFIRMATION,
+        "--profile",
+        getattr(args, "profile", "full"),
     ]
+    if action == "seed":
+        command += ["--manifest", str(args.accounts.resolve())]
+    if production:
+        command += ["--production-instance", PRODUCTION_INSTANCE]
     if expected is not None:
         command += ["--expected-writes", str(expected)]
     if expected_drafts is not None:
@@ -138,25 +213,55 @@ def fixture(
             "-C",
             shlex.join(["python", "-c", source, *command[2:]]),
         ]
+        result = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            shell=False,
+        )
+    elif production:
+        with production_database_environment(deployment) as production_environment:
+            result = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                shell=False,
+                env=production_environment,
+            )
     else:
         command[0] = sys.executable
-    # CLI values are regex-restricted/allowlisted; execution uses a shell-free argv.
-    result = subprocess.run(  # NOSONAR(S8705)
-        command, check=False, capture_output=True, text=True, timeout=180, shell=False
-    )
+        # CLI values are regex-restricted/allowlisted; execution uses a shell-free argv.
+        result = subprocess.run(  # NOSONAR(S8705)
+            command, check=False, capture_output=True, text=True, timeout=180, shell=False
+        )
     if result.returncode:
         message = (result.stderr or result.stdout).strip().splitlines()
+        if production:
+            raise RuntimeError(
+                f"Production fixture {action} failed; database diagnostics suppressed"
+            )
         raise RuntimeError(
             f"Fixture {action} failed: {message[-1] if message else 'no diagnostic'}"
         )
-    # Fly's connection banner can precede the JSON result; never copy environment or secrets.
-    data: dict[str, Any] = json.loads(
-        next(line for line in reversed(result.stdout.splitlines()) if line.startswith("{"))
-    )
-    return data
+    # Fly's connection banner can precede JSON; accept only expected audit fields.
+    try:
+        data = json.loads(
+            next(line for line in reversed(result.stdout.splitlines()) if line.startswith("{"))
+        )
+    except (StopIteration, json.JSONDecodeError):
+        raise RuntimeError(f"Fixture {action} returned no valid audit result") from None
+    return sanitize_fixture_result(data, run_id, action)
 
 
-def snapshot(output: Path) -> None:
+def snapshot(
+    output: Path,
+    args: argparse.Namespace | None = None,
+    metrics_start: datetime | None = None,
+) -> None:
     data: dict[str, Any] = {
         "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "runner": platform.platform(),
@@ -168,6 +273,9 @@ def snapshot(output: Path) -> None:
             "unavailable: Fly machine metadata does not identify the deployed source revision"
         ),
     }
+    deployment: ProductionDeployment | None = (
+        getattr(args, "_production_deployment", None) if args is not None else None
+    )
     try:
         data["runner_revision"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True
@@ -183,6 +291,18 @@ def snapshot(output: Path) -> None:
         data["runner_working_diff_sha256"] = hashlib.sha256(
             subprocess.check_output(["git", "diff", "HEAD"])
         ).hexdigest()
+    except (OSError, subprocess.SubprocessError) as error:
+        data["runner_metadata_unavailable"] = type(error).__name__
+    if args is not None and getattr(args, "production", False):
+        if deployment is None:
+            raise RuntimeError("Production snapshot requires a completed preflight")
+        data["production_deployment"] = deployment.evidence()
+        data["cloud_metrics"] = collect_metrics(
+            metrics_start or datetime.now(timezone.utc) - timedelta(minutes=5)
+        )
+        private_write(output, data)
+        return
+    try:
         machines = json.loads(
             subprocess.check_output(
                 ["flyctl", "machine", "list", "--app", APP, "--json"], text=True, timeout=60
@@ -218,20 +338,42 @@ def run_trial(
     )
     folder = args.output / label
     folder.mkdir(mode=0o700)
+    production = getattr(args, "production", False)
+    if production:
+        current = describe_production_service(args.base_url)
+        original: ProductionDeployment = args._production_deployment
+        if (current.api_base, current.revision, current.image) != (
+            original.api_base,
+            original.revision,
+            original.image,
+        ):
+            raise RuntimeError("Production deployment changed during the planned test run")
+    trial_started = datetime.now(timezone.utc)
     fixture(args, "reset")
-    snapshot(folder / "before.json")
+    snapshot(folder / "before.json", args, trial_started - timedelta(minutes=5))
     summary = folder / "summary.json"
-    environment = os.environ | {
-        "BASE_URL": args.base_url,
-        "ACCOUNTS": str(args.accounts.resolve()),
-        "USERS": str(users),
-        "MODE": mode,
-        "TRIAL_ID": label,
-        "SUMMARY": str(summary.resolve()),
-        "CONTENTION": contention,
-        "SMOKE_ROLE": smoke_role,
-        "PROBE_ROLE": args.probe_role or "",
-    }
+    environment = {key: os.environ[key] for key in K6_ENVIRONMENT_KEYS if key in os.environ}
+    environment.update(
+        {
+            "BASE_URL": args.base_url,
+            "ACCOUNTS": str(args.accounts.resolve()),
+            "USERS": str(users),
+            "MODE": mode,
+            "TRIAL_ID": label,
+            "SUMMARY": str(summary.resolve()),
+            "CONTENTION": contention,
+            "SMOKE_ROLE": smoke_role,
+            "PROBE_ROLE": getattr(args, "probe_role", None) or "",
+        }
+    )
+    if production:
+        environment.update(
+            {
+                "PRODUCTION": "1",
+                "PRODUCTION_CONFIRMATION": PRODUCTION_CONFIRMATION,
+                "PRODUCTION_API_URL": args.base_url,
+            }
+        )
     telemetry_file = (folder / "telemetry.jsonl").open("w")
     monitor = None
     try:
@@ -280,8 +422,8 @@ def run_trial(
         finally:
             telemetry_file.close()
     metrics = json.loads(summary.read_text())["metrics"] if summary.exists() else {}
-    expected = (
-        int(metrics.get("new_writes", {}).get("values", {}).get("count", 0)) + args.probe_writes
+    expected = int(metrics.get("new_writes", {}).get("values", {}).get("count", 0)) + getattr(
+        args, "probe_writes", 0
     )
     expected_drafts = int(metrics.get("payout_drafts", {}).get("values", {}).get("count", 0))
     expected_payouts = int(metrics.get("payout_writes", {}).get("values", {}).get("count", 0))
@@ -293,7 +435,7 @@ def run_trial(
         expected_payouts=expected_payouts,
     )
     private_write(folder / "audit.json", audit)
-    snapshot(folder / "after.json")
+    snapshot(folder / "after.json", args, trial_started)
     passed = result.returncode == 0 and audit["integrity_errors"] == 0
     private_write(
         folder / "result.json",
@@ -302,11 +444,16 @@ def run_trial(
             "mode": mode,
             "users": users,
             "contention": contention,
-            "probe_role": args.probe_role,
+            "probe_role": getattr(args, "probe_role", None),
             "k6_exit_code": result.returncode,
             "passed": passed,
             "expected_new_writes": expected,
-            "telemetry": "telemetry.jsonl contains guest CPU/memory and sampled DB connections/lock waits; empty data means unavailable",
+            "telemetry": (
+                "Cloud Monitoring time series are in before.json and after.json; "
+                "Cloud Run restart counts are unavailable"
+                if production
+                else "telemetry.jsonl contains guest CPU/memory and sampled DB connections/lock waits; empty data means unavailable"
+            ),
         },
     )
     return passed
@@ -316,12 +463,25 @@ def _parse_args() -> tuple[argparse.ArgumentParser, argparse.Namespace]:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
-        choices=("auth", "smoke", "matrix", "burst", "probe", "snapshot", "audit", "cleanup"),
+        choices=(
+            "seed",
+            "auth",
+            "smoke",
+            "matrix",
+            "burst",
+            "probe",
+            "snapshot",
+            "audit",
+            "cleanup",
+        ),
     )
-    parser.add_argument("--base-url", type=target_url, default=STAGING)
+    parser.add_argument("--base-url")
     parser.add_argument("--accounts", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=("full", "minimal"), default="full")
+    parser.add_argument("--production", action="store_true")
+    parser.add_argument("--confirm-production", default="")
     parser.add_argument("--users", type=int, choices=(10, 20, 30))
     parser.add_argument("--probe-role", choices=("pengelola", "nasabah"))
     parser.add_argument("--probe-writes", type=int, default=0)
@@ -333,9 +493,33 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         validate_run_id(args.run_id)
     except ValueError as error:
         parser.error(str(error))
-    manifest = json.loads(args.accounts.read_text())
-    if args.run_id != manifest["run_id"]:
-        parser.error("run-id must match the account manifest")
+    if args.production:
+        if args.confirm_production != PRODUCTION_CONFIRMATION:
+            parser.error(f"Production requires --confirm-production={PRODUCTION_CONFIRMATION}")
+        if args.profile != "minimal":
+            parser.error("Production tests require --profile=minimal")
+    else:
+        if args.confirm_production:
+            parser.error("--confirm-production requires --production")
+        try:
+            args.base_url = target_url(args.base_url or STAGING)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.action == "seed":
+        if args.accounts.exists():
+            parser.error("seed requires a new accounts manifest path")
+        if not args.accounts.is_absolute():
+            parser.error("seed requires an absolute accounts manifest path")
+    else:
+        manifest: dict[str, Any] = {}
+        try:
+            manifest = json.loads(args.accounts.read_text())
+        except (OSError, json.JSONDecodeError):
+            parser.error("accounts manifest could not be read")
+        if args.run_id != manifest.get("run_id"):
+            parser.error("run-id must match the account manifest")
+        if manifest.get("fixture_profile", "full") != args.profile:
+            parser.error("fixture profile must match the account manifest")
     if args.action == "probe" and (args.probe_role is None or args.users is None):
         parser.error("probe requires --users and --probe-role")
     if args.probe_writes < 0 or (args.probe_writes and args.action != "probe"):
@@ -345,12 +529,16 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
 
 
 def _run_single_action(args: argparse.Namespace) -> bool:
-    if args.action in ("audit", "cleanup"):
+    if args.action in ("seed", "audit", "cleanup"):
         print(json.dumps(fixture(args, args.action)))
     elif args.action == "auth":
-        authenticate(args.accounts, args.base_url)
+        authenticate(
+            args.accounts,
+            args.base_url,
+            deployment=getattr(args, "_production_deployment", None),
+        )
     elif args.action == "snapshot":
-        snapshot(args.output / "deployment.json")
+        snapshot(args.output / "deployment.json", args)
     else:
         return False
     return True
@@ -377,7 +565,7 @@ def _build_trials(args: argparse.Namespace) -> list[tuple[str, int, str, str, st
         trials = [
             ("realistic", users, f"realistic-{users}-{repeat}", "separate", "pengelola")
             for users in levels
-            for repeat in (1, 2)
+            for repeat in (1, 2, 3)
         ]
     else:
         levels = [args.users] if args.users is not None else [10, 20, 30]
@@ -412,6 +600,12 @@ def _run_trials(args: argparse.Namespace, trials: list[tuple[str, int, str, str,
 def main() -> None:
     parser, args = _parse_args()
     _validate_args(parser, args)
+    if args.production:
+        try:
+            args._production_deployment = describe_production_service(args.base_url)
+        except (OSError, RuntimeError, ValueError) as error:
+            parser.error(str(error))
+        args.base_url = args._production_deployment.api_base
     if _run_single_action(args):
         return
     _run_trials(args, _build_trials(args))
