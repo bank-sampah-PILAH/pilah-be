@@ -31,6 +31,7 @@ from api.models import (
     DraftPencairan,
     DraftPencairanItem,
     HargaSampah,
+    JadwalKegiatan,
     JenisSampah,
     Nasabah,
     Pencairan,
@@ -541,6 +542,17 @@ class LoadTestDataTests(TransactionTestCase):
             path = Path(folder) / "accounts.json"
             self.command("seed", manifest=path)
             manifest = json.loads(path.read_text())
+        fixture_bank = BankSampah.objects.get(pk=manifest["bank_id"])
+        self.assertEqual(fixture_bank.jenis_organisasi, BankSampah.OrganizationType.INDUK)
+        member_account = manifest["accounts"][21]
+        member_login = APIClient().post(
+            "/api/v1/auth/login",
+            {"email": member_account["email"], "password": member_account["password"]},
+            format="json",
+        )
+        self.assertEqual(member_login.status_code, 200, member_login.data)
+        self.assertEqual(member_login.data["user"]["id"], member_account["id"])
+        self.assertEqual(member_login.data["user"]["bank_sampah_id"], manifest["bank_id"])
         client: Any = APIClient()
         owner = User.objects.get(pk=manifest["accounts"][0]["id"])
         client.force_authenticate(owner)
@@ -633,7 +645,8 @@ class LoadTestDataTests(TransactionTestCase):
         own_bank = client.get("/api/v1/nasabah/me/bank-sampah")
         self.assertEqual(own_bank.data["id"], manifest["bank_id"])
         directory = client.get("/api/v1/bank-sampah")
-        self.assertIn(manifest["bank_id"], {row["id"] for row in directory.data})
+        self.assertEqual(directory.status_code, 200)
+        self.assertNotIn(manifest["bank_id"], {row["id"] for row in directory.data})
         pdf = client.get("/api/v1/nasabah/me/riwayat/export-pdf")
         self.assertEqual(pdf["Content-Type"], "application/pdf")
 
@@ -914,12 +927,91 @@ class LoadTestDataTests(TransactionTestCase):
         with self.assertRaisesMessage(CommandError, "Owned fixture bank not found"):
             self.command("cleanup")
 
-    def test_cleanup_refuses_foreign_data_in_owned_bank(self) -> None:
-        bank = BankSampah.objects.create(
-            id=fixture_id("test-pil-393", "bank"),
-            nama="PIL-393 LOAD test-pil-393",
-            no_hp_pic="",
+    def test_cleanup_refuses_unowned_schedule_in_fixture_bank(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            self.command("seed", manifest=manifest, profile="minimal")
+
+        bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
+        operator = User.objects.create_user("operator@example.com", nama="Operator")
+        starts = timezone.now() + timedelta(days=2)
+        schedule = JadwalKegiatan.objects.create(
+            bank_sampah=bank,
+            dibuat_oleh=operator,
+            jenis_kegiatan=JadwalKegiatan.JenisKegiatan.PENCAIRAN,
+            mulai_pada=starts,
+            selesai_pada=starts + timedelta(hours=1),
+            lokasi="Unowned schedule",
         )
+
+        with self.assertRaisesMessage(CommandError, "Foreign data found in fixture bank"):
+            self.command("cleanup")
+
+        self.assertTrue(JadwalKegiatan.objects.filter(pk=schedule.pk).exists())
+        bank.refresh_from_db()
+        self.assertTrue(bank.is_active)
+
+    def test_cleanup_refuses_unowned_waste_type_in_fixture_bank(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            self.command("seed", manifest=manifest, profile="minimal")
+
+        bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
+        waste_type = JenisSampah.objects.create(
+            bank_sampah=bank,
+            nomor="FOREIGN",
+            nama_sampah="Unowned type",
+        )
+
+        with self.assertRaisesMessage(CommandError, "Foreign data found in fixture bank"):
+            self.command("cleanup")
+
+        waste_type.refresh_from_db()
+        self.assertTrue(waste_type.is_active)
+        bank.refresh_from_db()
+        self.assertTrue(bank.is_active)
+
+    def test_audit_refuses_fixture_bank_that_is_no_longer_induk(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            self.command("seed", manifest=manifest, profile="minimal")
+
+        bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
+        bank.jenis_organisasi = BankSampah.OrganizationType.MANDIRI
+        bank.save(update_fields=["jenis_organisasi"])
+
+        with self.assertRaisesMessage(CommandError, "active INDUK"):
+            self.command("audit", profile="minimal")
+
+    def test_audit_refuses_inactive_fixture_bank(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            self.command("seed", manifest=manifest, profile="minimal")
+
+        bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
+        bank.is_active = False
+        bank.save(update_fields=["is_active"])
+
+        with self.assertRaisesMessage(CommandError, "active INDUK"):
+            self.command("audit", profile="minimal")
+
+    def test_audit_refuses_pending_fixture_bank(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            self.command("seed", manifest=manifest, profile="minimal")
+
+        bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
+        bank.status = BankSampah.Status.PENDING
+        bank.save(update_fields=["status"])
+
+        with self.assertRaisesMessage(CommandError, "active INDUK"):
+            self.command("audit", profile="minimal")
+
+    def test_cleanup_refuses_foreign_data_in_owned_bank(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            self.command("seed", manifest=manifest, profile="minimal")
+        bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
         User.objects.create_user("real@example.com", bank_sampah=bank, nama="Real UAT user")
         with self.assertRaisesMessage(CommandError, "Foreign data"):
             self.command("cleanup")
