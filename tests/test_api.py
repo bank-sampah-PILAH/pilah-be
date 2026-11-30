@@ -663,8 +663,17 @@ class APISpecTests(APITransactionTestCase):
             role=User.Role.NASABAH,
             is_profile_complete=False,
         )
+        Nasabah.objects.create(
+            user=nasabah_user,
+            bank_sampah=self.bank,
+            nomor="NAS-QS-1",
+            nama=nasabah_user.nama,
+            alamat="Jl. Kenanga",
+            no_hp="+628123450001",
+            status=Nasabah.Status.APPROVED,
+        )
         view = cast(Any, JadwalKegiatanViewSet())
-        view.request = Mock(user=nasabah_user, auth=None)
+        view.request = Mock(user=nasabah_user, auth=None, query_params={})
         view.action = "list"
 
         queryset = view.get_queryset()
@@ -912,12 +921,12 @@ class APISpecTests(APITransactionTestCase):
                 HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(member_user).access_token}"
             )
             response = self.client.get("/api/v1/jadwal")
-            self.assertEqual(response.status_code, 200)
             if member_user == recipient_user:
+                self.assertEqual(response.status_code, 200)
                 ids = {item["id"] for item in response.data["results"]}
                 self.assertEqual(ids, {str(public_schedule.id), str(selected_schedule.id)})
             else:
-                self.assertEqual(response.data["results"], [])
+                self.assertEqual(response.status_code, 403)
 
     def test_nasabah_cannot_see_schedules_from_inactive_bank(self) -> None:
         nasabah_user = User.objects.create_user(
@@ -936,7 +945,7 @@ class APISpecTests(APITransactionTestCase):
             status=Nasabah.Status.APPROVED,
         )
         now = timezone.now()
-        schedule = JadwalKegiatan.objects.create(
+        JadwalKegiatan.objects.create(
             bank_sampah=self.bank,
             dibuat_oleh=self.user,
             jenis_kegiatan=JadwalKegiatan.JenisKegiatan.PENIMBANGAN,
@@ -954,9 +963,7 @@ class APISpecTests(APITransactionTestCase):
 
         response = self.client.get("/api/v1/jadwal")
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["results"], [])
-        self.assertNotIn(str(schedule.id), {item["id"] for item in response.data["results"]})
+        self.assertEqual(response.status_code, 403)
 
     @override_settings(
         ALLOWED_HOSTS=["admin.example.com"],
@@ -2341,7 +2348,9 @@ class APISpecTests(APITransactionTestCase):
         )
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.data["error"], "Hanya pengelola yang dapat menerima undangan")
+        self.assertEqual(
+            response.data["error"], "Hanya pengelola atau nasabah yang dapat menerima undangan"
+        )
 
     def test_invite_join_rejects_active_and_pending_other_bank(self) -> None:
         target_bank = BankSampah.objects.create(
@@ -3436,14 +3445,15 @@ class APISpecTests(APITransactionTestCase):
             response.data["error"], "Anda sudah terdaftar sebagai nasabah di bank sampah ini"
         )
 
-    def test_nasabah_self_registration_rejects_non_nasabah_role(self) -> None:
-        pengelola = User.objects.create_user(
-            email="pengelola-trying-nasabah@example.com",
-            nama="Pengelola",
-            role=User.Role.PENGELOLA,
+    def test_nasabah_self_registration_rejects_an_account_with_neither_role(self) -> None:
+        # A Pengurus may apply since PIL-541; a superadmin still may not.
+        admin = User.objects.create_user(
+            email="admin-trying-nasabah@example.com",
+            nama="Admin",
+            role=User.Role.SUPERADMIN,
             is_profile_complete=True,
         )
-        refresh = RefreshToken.for_user(pengelola)
+        refresh = RefreshToken.for_user(admin)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
 
         response = self.client.post(
