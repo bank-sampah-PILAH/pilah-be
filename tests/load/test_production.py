@@ -1,0 +1,280 @@
+import io
+import unittest
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from subprocess import TimeoutExpired
+from unittest.mock import Mock, patch
+
+from tests.load import production
+
+
+def service_resource() -> dict[str, object]:
+    return {
+        "metadata": {"name": "pilah-be"},
+        "spec": {
+            "template": {
+                "metadata": {
+                    "annotations": {"run.googleapis.com/cloudsql-instances": production.INSTANCE}
+                },
+                "spec": {
+                    "containers": [
+                        {
+                            "image": "asia-southeast2-docker.pkg.dev/pilah-app/backend:test",
+                            "env": [
+                                {"name": "PILAH_ENVIRONMENT", "value": "production"},
+                                {"name": "DJANGO_DEBUG", "value": "false"},
+                                {
+                                    "name": "DB_ENGINE",
+                                    "value": "django.db.backends.postgresql",
+                                },
+                                {"name": "DB_NAME", "value": "pilah"},
+                                {"name": "DB_USER", "value": "pilah"},
+                                {"name": "DB_PASSWORD", "value": "test-only-password"},
+                                {
+                                    "name": "DB_HOST",
+                                    "value": f"/cloudsql/{production.INSTANCE}",
+                                },
+                                {"name": "DB_PORT", "value": "5432"},
+                            ],
+                        }
+                    ]
+                },
+            }
+        },
+        "status": {
+            "url": "https://pilah-be-test.as.a.run.app",
+            "latestReadyRevisionName": "pilah-be-00001-test",
+            "latestCreatedRevisionName": "pilah-be-00001-test",
+            "traffic": [{"revisionName": "pilah-be-00001-test", "percent": 100}],
+        },
+    }
+
+
+def sample_series() -> dict[str, object]:
+    return {
+        "metric": {"labels": {"metric": "request"}},
+        "resource": {"labels": {"service": "pilah-be"}},
+        "points": [
+            {
+                "interval": {"startTime": "start", "endTime": "end"},
+                "value": {"doubleValue": 0.5},
+            }
+        ],
+    }
+
+
+def enter_database_environment(deployment: production.ProductionDeployment) -> dict[str, str]:
+    return production.production_database_environment(deployment).__enter__()
+
+
+class ProductionDeploymentTests(unittest.TestCase):
+    def test_rejects_non_object_resource(self) -> None:
+        with self.assertRaisesRegex(ValueError, "service identity"):
+            production.validate_service([])  # type: ignore[arg-type]
+
+    def test_preflight_suppresses_command_failures_and_rejects_invalid_json(self) -> None:
+        with patch.object(production.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(RuntimeError, "Could not inspect"):
+                production.describe_production_service()
+
+        with patch.object(
+            production.subprocess,
+            "run",
+            return_value=Mock(returncode=1, stdout="", stderr="secret"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "diagnostic output was suppressed") as caught:
+                production.describe_production_service()
+            self.assertNotIn("secret", str(caught.exception))
+
+        with patch.object(
+            production.subprocess,
+            "run",
+            return_value=Mock(returncode=0, stdout="not-json", stderr=""),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "response was invalid"):
+                production.describe_production_service()
+
+        with patch.object(
+            production.subprocess,
+            "run",
+            return_value=Mock(returncode=0, stdout="{}", stderr=""),
+        ):
+            with self.assertRaisesRegex(ValueError, "service identity"):
+                production.describe_production_service()
+
+    def test_cloud_sql_environment_is_allowlisted_and_proxy_is_stopped(self) -> None:
+        deployment = production.validate_service(service_resource())
+        proxy = Mock()
+        proxy.poll.return_value = None
+
+        with (
+            patch.dict(
+                "os.environ", {"PATH": "/test/path", "UNRELATED_SECRET": "hidden"}, clear=True
+            ),
+            patch.object(Path, "mkdir") as mkdir,
+            patch.object(Path, "exists", return_value=True),
+            patch.object(production.subprocess, "Popen", return_value=proxy) as popen,
+            patch.object(production.shutil, "rmtree") as remove_socket,
+        ):
+            with production.production_database_environment(deployment) as environment:
+                self.assertEqual(environment["PATH"], "/test/path")
+                self.assertNotIn("UNRELATED_SECRET", environment)
+                self.assertEqual(
+                    environment["DB_HOST"], f"/tmp/pil530-cloud-sql/{production.INSTANCE}"
+                )
+                self.assertEqual(environment["DB_PASSWORD"], "test-only-password")
+
+            mkdir.assert_called_once_with(mode=0o700)
+            proxy_args = popen.call_args.args[0]
+            self.assertEqual(
+                proxy_args[:3], ["cloud-sql-proxy", "--unix-socket", "/tmp/pil530-cloud-sql"]
+            )
+            self.assertFalse(popen.call_args.kwargs["shell"])
+            proxy.terminate.assert_called_once_with()
+            proxy.wait.assert_called_once_with(timeout=10)
+            remove_socket.assert_called_once_with(production.SOCKET_ROOT, ignore_errors=True)
+
+    def test_proxy_cleanup_kills_process_after_timeout(self) -> None:
+        deployment = production.validate_service(service_resource())
+        proxy = Mock()
+        proxy.poll.return_value = None
+        proxy.wait.side_effect = [TimeoutExpired(["cloud-sql-proxy"], timeout=10), None]
+
+        with (
+            patch.object(Path, "mkdir"),
+            patch.object(Path, "exists", return_value=True),
+            patch.object(production.subprocess, "Popen", return_value=proxy),
+            patch.object(production.shutil, "rmtree"),
+        ):
+            with production.production_database_environment(deployment):
+                pass
+
+        proxy.terminate.assert_called_once_with()
+        proxy.kill.assert_called_once_with()
+        self.assertEqual(proxy.wait.call_count, 2)
+
+    def test_cloud_sql_proxy_failures_never_yield_database_environment(self) -> None:
+        deployment = production.validate_service(service_resource())
+        with (
+            patch.object(Path, "mkdir"),
+            patch.object(production.subprocess, "Popen", side_effect=OSError("missing")),
+            patch.object(production.shutil, "rmtree") as remove_socket,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no production DB was contacted"):
+                enter_database_environment(deployment)
+            remove_socket.assert_called_once_with(production.SOCKET_ROOT, ignore_errors=True)
+
+        exited_proxy = Mock()
+        exited_proxy.poll.return_value = 1
+        with (
+            patch.object(Path, "mkdir"),
+            patch.object(Path, "exists", return_value=False),
+            patch.object(production.subprocess, "Popen", return_value=exited_proxy),
+            patch.object(production.shutil, "rmtree"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "exited before creating its socket"):
+                enter_database_environment(deployment)
+
+    def test_cloud_sql_proxy_timeout_and_existing_socket_fail_closed(self) -> None:
+        deployment = production.validate_service(service_resource())
+        proxy = Mock()
+        proxy.poll.return_value = None
+
+        with (
+            patch.object(Path, "mkdir"),
+            patch.object(Path, "exists", return_value=False),
+            patch.object(production.subprocess, "Popen", return_value=proxy),
+            patch.object(production.time, "sleep"),
+            patch.object(production.shutil, "rmtree"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "did not open the allowlisted socket"):
+                enter_database_environment(deployment)
+        self.assertEqual(proxy.poll.call_count, 40)
+
+        with (
+            patch.object(Path, "mkdir", side_effect=FileExistsError),
+            patch.object(production.subprocess, "Popen") as popen,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "refusing reuse"):
+                enter_database_environment(deployment)
+        popen.assert_not_called()
+
+    def test_rejects_unexpected_cloud_sql_socket_root(self) -> None:
+        deployment = production.validate_service(service_resource())
+        with patch.object(production, "SOCKET_ROOT", Path("/tmp/unexpected")):
+            with self.assertRaisesRegex(RuntimeError, "socket path did not match"):
+                enter_database_environment(deployment)
+
+
+class ProductionMetricsTests(unittest.TestCase):
+    def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:
+        response = io.BytesIO(b'{"timeSeries":[]}')
+        with patch.object(production.urllib.request, "urlopen", return_value=response) as urlopen:
+            self.assertEqual(
+                production._read_metric_page("test-token", "metric-filter", "start", "end", "next"),
+                {"timeSeries": []},
+            )
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+        self.assertIn("pageToken=next", request.full_url)
+
+        with patch.object(production.urllib.request, "urlopen", return_value=io.BytesIO(b"[]")):
+            with self.assertRaisesRegex(RuntimeError, "invalid metrics response"):
+                production._read_metric_page("test-token", "filter", "start", "end")
+
+    def test_collect_metrics_handles_missing_token_pagination_and_unavailable_series(self) -> None:
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        with patch.object(
+            production.subprocess, "run", return_value=Mock(returncode=1, stdout="", stderr="")
+        ):
+            unavailable = production.collect_metrics(start)
+        self.assertEqual(
+            unavailable["status"], "unavailable: could not obtain Cloud Monitoring credentials"
+        )
+
+        with patch.object(
+            production.subprocess, "run", return_value=Mock(returncode=0, stdout="  ", stderr="")
+        ):
+            unavailable = production.collect_metrics(start)
+        self.assertEqual(
+            unavailable["status"], "unavailable: could not obtain Cloud Monitoring credentials"
+        )
+
+        responses: list[dict[str, object] | urllib.error.URLError] = [
+            {"timeSeries": [sample_series()], "nextPageToken": "page-2"},
+            {"timeSeries": [sample_series()]},
+            urllib.error.URLError("unavailable"),
+            *({"timeSeries": []} for _ in range(len(production.METRIC_FILTERS) - 2)),
+        ]
+        with (
+            patch.object(
+                production.subprocess, "run", return_value=Mock(returncode=0, stdout="test-token\n")
+            ),
+            patch.object(production, "_read_metric_page", side_effect=responses) as read_page,
+        ):
+            collected = production.collect_metrics(start, start + timedelta(minutes=5))
+
+        self.assertEqual(collected["status"], "collected")
+        metric_rows = collected["metrics"]
+        first_name, second_name = list(production.METRIC_FILTERS)[:2]
+        self.assertEqual(metric_rows[first_name]["status"], "sampled")
+        self.assertEqual(len(metric_rows[first_name]["series"]), 2)
+        self.assertEqual(metric_rows[second_name], {"status": "unavailable", "series": []})
+        self.assertTrue(
+            all(row["status"] == "no samples returned" for row in list(metric_rows.values())[2:])
+        )
+        self.assertEqual(read_page.call_count, len(production.METRIC_FILTERS) + 1)
+        first_call = read_page.call_args_list[1]
+        self.assertEqual(first_call.args[-1], "page-2")
+
+    def test_recent_metrics_requests_last_five_minutes(self) -> None:
+        with patch.object(
+            production, "collect_metrics", return_value={"status": "collected"}
+        ) as collect:
+            result = production.recent_metrics()
+
+        self.assertEqual(result, {"status": "collected"})
+        start = collect.call_args.args[0]
+        self.assertLessEqual(datetime.now(timezone.utc) - start, timedelta(minutes=5, seconds=1))
