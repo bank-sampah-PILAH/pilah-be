@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import stat
+import tempfile
 from argparse import ArgumentParser
 from datetime import timedelta
 from decimal import Decimal
@@ -48,7 +49,6 @@ PRODUCTION_SERVICE = "pilah-be"
 PRODUCTION_INSTANCE = f"{PRODUCTION_PROJECT}:{PRODUCTION_REGION}:pilah-postgres"
 PRODUCTION_DATABASE = "pilah"
 PRODUCTION_DB_USER = "pilah"
-PRODUCTION_SOCKET_ROOT = "/tmp/pil530-cloud-sql"
 POSTGRESQL_ENGINE = "django.db.backends.postgresql"
 FIXTURE_PROFILES = {"full": (1000, 10000), "minimal": (21, 1029)}
 FIXTURE_ACCOUNT_COUNT = 30
@@ -138,9 +138,23 @@ class Command(BaseCommand):
 
     @staticmethod
     def _is_allowlisted_production_socket(host: Any) -> bool:
-        socket_host = f"{PRODUCTION_SOCKET_ROOT}/{PRODUCTION_INSTANCE}"
+        socket_root_value = os.getenv("PILAH_LOAD_TEST_SOCKET_ROOT", "")
+        try:
+            socket_root = Path(socket_root_value)
+            resolved_root = socket_root.resolve(strict=True)
+            root_stat = resolved_root.stat()
+            temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+        except (OSError, RuntimeError):
+            return False
+        socket_host = str(resolved_root / PRODUCTION_INSTANCE)
         return (
-            host == socket_host
+            socket_root == resolved_root
+            and resolved_root.parent == temp_root
+            and resolved_root.name.startswith("pil530-cloud-sql-")
+            and stat.S_ISDIR(root_stat.st_mode)
+            and stat.S_IMODE(root_stat.st_mode) == 0o700
+            and root_stat.st_uid == os.getuid()
+            and host == socket_host
             and os.getenv("PILAH_LOAD_TEST_DB_HOST") == socket_host
             and os.getenv("PILAH_LOAD_TEST_DB_INSTANCE") == PRODUCTION_INSTANCE
         )
