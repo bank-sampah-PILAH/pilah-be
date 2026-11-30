@@ -24,7 +24,6 @@ from django.http import (
     HttpRequest,
     HttpResponse,
     HttpResponseRedirect,
-    HttpResponseServerError,
     JsonResponse,
 )
 from django.urls import include, path, re_path
@@ -81,8 +80,12 @@ class SwaggerUIView(SpectacularSwaggerSplitView):
        menyajikannya sebagai berkas terpisah (`?script=`), yang justru
        disediakan upstream untuk kebijakan CSP yang ketat.
     2. Blok `<style>` tiga baris di templatenya. Itulah sebabnya
-       `template_name` menunjuk salinan yang hanya menimpa blok `head` untuk
-       memasang nonce; sisa templatenya tetap milik upstream.
+       `template_name` menunjuk salinan yang menimpa blok `head` untuk
+       memasang nonce dan blok `body` untuk memasang `integrity`.
+
+    `sri` dikirim dari sini karena nilai hash hidup di `settings`, berpasangan
+    dengan versi yang disematkan di `SWAGGER_UI_VERSION`; template tidak
+    menyimpan satu pun hash sendiri.
     """
 
     template_name = "swagger_ui_bernonce.html"
@@ -95,16 +98,19 @@ class SwaggerUIView(SpectacularSwaggerSplitView):
             return response  # cabang berkas skrip, bukan dokumen HTML
         nonce = nonce_baru()
         response.data["csp_nonce"] = nonce
+        response.data["sri"] = settings.SWAGGER_UI_SRI
         tandai_halaman_bernonce(response, nonce)
         return response
 
 
 @require_GET
-def invite_redirect(
-    request: HttpRequest, token: str | None = None
-) -> HttpResponseRedirect | HttpResponseServerError:
+def invite_redirect(request: HttpRequest, token: str | None = None) -> HttpResponse:
     if not settings.PILAH_WEB_ORIGIN:
-        return HttpResponseServerError("PILAH_WEB_ORIGIN is not configured.")
+        return HttpResponse(
+            "Tautan undangan sementara tidak tersedia.",
+            status=503,
+            content_type="text/plain; charset=utf-8",
+        )
     origin = settings.PILAH_WEB_ORIGIN.rstrip("/")
     invite_path = f"/#/invite/{quote(token, safe='')}" if token else "/#/invite"
     return HttpResponseRedirect(f"{origin}{invite_path}")

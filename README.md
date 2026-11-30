@@ -150,7 +150,22 @@ DB_USER=pilah
 DB_PASSWORD=pilah
 DB_HOST=db
 DB_PORT=5432
+DB_CONN_MAX_AGE=60
+GUNICORN_THREADS=4
 ```
+
+Database connections are reused for up to 60 seconds, with a health check before
+reuse. Set `DB_CONN_MAX_AGE=0` to restore a new connection for each request.
+Gunicorn defaults to four threads per worker so requests can make progress while
+others wait for database I/O. Set `GUNICORN_THREADS=1` to restore synchronous
+workers; native `WEB_CONCURRENCY` and `GUNICORN_CMD_ARGS` overrides still apply.
+Fly staging opts into four threads and 60-second reuse. Both Cloud Run production
+deploy paths explicitly keep one thread and `DB_CONN_MAX_AGE=0` until the
+production database connection budget is sized. Budget up to workers × threads ×
+maximum instances database connections, plus connections for jobs and administration.
+
+The [PIL-448 investigation](https://linear.app/pilah-2/document/pil-448-burst-latency-investigation-a6d1f9ee57df)
+records the controlled comparisons and rollout checks.
 
 Auth and app variables:
 
@@ -163,6 +178,9 @@ PILAH_SUPERADMIN_EMAILS=admin@example.com,another-admin@example.com
 PILAH_REVIEW_SUPERADMIN_EMAILS=pilah.superadmin@pilah.com
 PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=pilah.pengelola@pilah.com,pilah.pengurus@pilah.com,pilah.nasabah@pilah.com,pilah.superadmin@pilah.com
 ```
+
+Local Docker Compose defaults `PILAH_WEB_ORIGIN` to `http://localhost:7357`.
+Set it in your Compose environment if Flutter web runs at a different origin.
 
 `CORS_ALLOWED_ORIGINS` is a comma-separated list of browser origins (scheme,
 host, and optional port; no path). For web Google login, set backend

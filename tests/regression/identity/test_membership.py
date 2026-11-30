@@ -127,11 +127,14 @@ class MembershipRegressionTests(RegressionTestCase):
         )
 
     @override_settings(PILAH_WEB_ORIGIN="")
-    def test_invite_redirect_errors_without_web_origin(self) -> None:
-        response = self.client.get("/invite/synthetic-token_123")
+    def test_invite_redirect_is_unavailable_without_web_origin(self) -> None:
+        for path in ("/invite", "/invite/synthetic-token_123"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
 
-        self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.content, b"PILAH_WEB_ORIGIN is not configured.")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.content, b"Tautan undangan sementara tidak tersedia.")
+                self.assertEqual(response["Content-Type"], "text/plain; charset=utf-8")
 
     @override_settings(
         PILAH_WEB_ORIGIN="https://web.example.test",
@@ -168,10 +171,33 @@ class MembershipRegressionTests(RegressionTestCase):
         response = self.client.post("/api/v1/invites/accept", {}, format="json")
         self.assertGreaterEqual(response.status_code, 400)
 
-    def test_non_primary_cannot_generate_invite(self) -> None:
-        member = self.fresh_pengelola("anggota@example.com")
-        member.bank_sampah = self.bank
-        member.is_profile_complete = True
-        member.save()
-        self.auth_as(member)
-        self.assertGreaterEqual(self.client.post("/api/v1/team/invite", {}).status_code, 400)
+    def test_invite_access_is_limited_to_primary_pengelola(self) -> None:
+        other_bank = type(self.bank).objects.create(
+            nama="Bank Lain", alamat="Depok", kota="Depok", no_hp_pic="+628123456788"
+        )
+        users = (
+            self.make_user("anggota@example.com", "pengelola", self.bank),
+            self.make_user("nasabah@example.com", "nasabah", self.bank),
+            self.make_user("tanpa-bank@example.com", "pengelola"),
+        )
+        cross_bank_primary = self.make_user(
+            "pengurus-utama-lain@example.com", "pengelola", other_bank
+        )
+        cross_bank_primary.is_primary_pengelola = True
+        cross_bank_primary.save(update_fields=["is_primary_pengelola"])
+        for user in users:
+            self.auth_as(user)
+            for method in (self.client.get, self.client.post):
+                with self.subTest(user=user.email, method=method.__name__):
+                    response = (
+                        method("/api/v1/team/invite", {})
+                        if method == self.client.post
+                        else method("/api/v1/team/invite")
+                    )
+                    self.assertEqual(response.status_code, 403)
+                    self.assertTrue(response.data["error"])
+        # The route has no bank identifier: an authenticated primary manager
+        # acts only on their own bank, not on the caller's bank.
+        self.auth_as(cross_bank_primary)
+        self.assertEqual(self.client.get("/api/v1/team/invite").status_code, 200)
+        self.assertEqual(self.client.post("/api/v1/team/invite", {}).status_code, 201)
