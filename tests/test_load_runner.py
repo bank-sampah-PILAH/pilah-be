@@ -181,7 +181,9 @@ class LoadRunnerTests(SimpleTestCase):
     def test_production_authentication_rejects_unverified_url_before_reading_manifest(self) -> None:
         deployment = SimpleNamespace(api_base="https://pilah-be-test.as.a.run.app/api/v1")
         with self.assertRaisesRegex(ValueError, "does not match the verified production service"):
-            runner.authenticate(Path("missing-manifest.json"), "https://example.com/api/v1", deployment=deployment)
+            runner.authenticate(
+                Path("missing-manifest.json"), "https://example.com/api/v1", deployment=deployment
+            )
 
     def test_local_fixture_uses_safe_argument_vector(self) -> None:
         args = argparse.Namespace(
@@ -736,7 +738,9 @@ class LoadRunnerTests(SimpleTestCase):
 
             with (
                 patch.object(runner.subprocess, "check_output", side_effect=git_output),
-                patch.object(runner, "collect_metrics", return_value={"status": "collected"}) as metrics,
+                patch.object(
+                    runner, "collect_metrics", return_value={"status": "collected"}
+                ) as metrics,
             ):
                 runner.snapshot(output, args)
 
@@ -745,8 +749,9 @@ class LoadRunnerTests(SimpleTestCase):
             self.assertEqual(saved["cloud_metrics"], {"status": "collected"})
             metrics.assert_called_once()
 
-        with TemporaryDirectory() as folder, self.assertRaisesRegex(
-            RuntimeError, "completed preflight"
+        with (
+            TemporaryDirectory() as folder,
+            self.assertRaisesRegex(RuntimeError, "completed preflight"),
         ):
             runner.snapshot(
                 Path(folder) / "missing-preflight.json",
@@ -813,18 +818,14 @@ class LoadRunnerTests(SimpleTestCase):
                 patch.object(runner, "snapshot"),
                 patch.object(runner.subprocess, "run", side_effect=run_k6) as run,
             ):
-                self.assertTrue(
-                    runner.run_trial(args, "realistic", 10, "production-smoke")
-                )
+                self.assertTrue(runner.run_trial(args, "realistic", 10, "production-smoke"))
 
             environment = run.call_args.kwargs["env"]
             self.assertEqual(environment["PRODUCTION"], "1")
             self.assertEqual(environment["PRODUCTION_CONFIRMATION"], runner.PRODUCTION_CONFIRMATION)
             self.assertEqual(environment["PRODUCTION_API_URL"], deployment.api_base)
             self.assertEqual(fixture.call_args_list[1].args[1], "audit")
-            result = json.loads(
-                (args.output / "production-smoke" / "result.json").read_text()
-            )
+            result = json.loads((args.output / "production-smoke" / "result.json").read_text())
             self.assertTrue(result["passed"])
             self.assertEqual(result["expected_new_writes"], 1)
 
@@ -899,9 +900,7 @@ class LoadRunnerTests(SimpleTestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             accounts = root / "accounts.json"
-            accounts.write_text(
-                json.dumps({"run_id": "test-run", "fixture_profile": "minimal"})
-            )
+            accounts.write_text(json.dumps({"run_id": "test-run", "fixture_profile": "minimal"}))
             common = [
                 "matrix",
                 "--accounts",
@@ -946,9 +945,7 @@ class LoadRunnerTests(SimpleTestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             accounts = root / "accounts.json"
-            accounts.write_text(
-                json.dumps({"run_id": "test-run", "fixture_profile": "minimal"})
-            )
+            accounts.write_text(json.dumps({"run_id": "test-run", "fixture_profile": "minimal"}))
             argv = [
                 "run.py",
                 "audit",
@@ -966,9 +963,7 @@ class LoadRunnerTests(SimpleTestCase):
                 "--base-url",
                 "https://unverified.example/api/v1",
             ]
-            deployment = SimpleNamespace(
-                api_base="https://pilah-be-test.as.a.run.app/api/v1"
-            )
+            deployment = SimpleNamespace(api_base="https://pilah-be-test.as.a.run.app/api/v1")
             with (
                 patch.object(sys, "argv", argv),
                 patch.object(runner, "describe_production_service", return_value=deployment),
@@ -983,9 +978,7 @@ class LoadRunnerTests(SimpleTestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             accounts = root / "accounts.json"
-            accounts.write_text(
-                json.dumps({"run_id": "test-run", "fixture_profile": "minimal"})
-            )
+            accounts.write_text(json.dumps({"run_id": "test-run", "fixture_profile": "minimal"}))
             argv = [
                 "run.py",
                 "audit",
@@ -1004,7 +997,9 @@ class LoadRunnerTests(SimpleTestCase):
             with (
                 patch.object(sys, "argv", argv),
                 patch.object(
-                    runner, "describe_production_service", side_effect=RuntimeError("preflight blocked")
+                    runner,
+                    "describe_production_service",
+                    side_effect=RuntimeError("preflight blocked"),
                 ),
                 redirect_stderr(StringIO()),
                 self.assertRaisesRegex(SystemExit, "2"),

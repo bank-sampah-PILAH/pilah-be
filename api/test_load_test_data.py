@@ -134,7 +134,9 @@ class LoadTestDataTests(TransactionTestCase):
         with TemporaryDirectory() as folder:
             manifest = Path(folder) / "accounts.json"
             with (
-                patch("api.management.commands.load_test_data.MigrationLoader", return_value=loader),
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader", return_value=loader
+                ),
                 self.assertRaisesMessage(
                     CommandError, "Database has no applied migrations; refusing fixture"
                 ),
@@ -149,7 +151,9 @@ class LoadTestDataTests(TransactionTestCase):
         with TemporaryDirectory() as folder:
             manifest = Path(folder) / "accounts.json"
             with (
-                patch("api.management.commands.load_test_data.MigrationLoader", return_value=loader),
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader", return_value=loader
+                ),
                 self.assertRaisesMessage(
                     CommandError, "Applied migrations do not define the user model"
                 ),
@@ -171,7 +175,9 @@ class LoadTestDataTests(TransactionTestCase):
             )
             loader.project_state.return_value.apps.get_model.return_value = schema_user
             with (
-                patch("api.management.commands.load_test_data.MigrationLoader", return_value=loader),
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader", return_value=loader
+                ),
                 patch(
                     "api.management.commands.load_test_data.connection.introspection.get_table_description",
                     return_value=[SimpleNamespace(name="unexpected_column")],
