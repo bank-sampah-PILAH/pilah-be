@@ -3,7 +3,7 @@ import importlib.util
 import json
 import runpy
 import sys
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -178,6 +178,11 @@ class LoadRunnerTests(SimpleTestCase):
                     runner.authenticate(path, "https://example.com/api/v1")
             request.assert_not_called()
 
+    def test_production_authentication_rejects_unverified_url_before_reading_manifest(self) -> None:
+        deployment = SimpleNamespace(api_base="https://pilah-be-test.as.a.run.app/api/v1")
+        with self.assertRaisesRegex(ValueError, "does not match the verified production service"):
+            runner.authenticate(Path("missing-manifest.json"), "https://example.com/api/v1", deployment=deployment)
+
     def test_local_fixture_uses_safe_argument_vector(self) -> None:
         args = argparse.Namespace(
             base_url="http://localhost:8000/api/v1",
@@ -186,9 +191,13 @@ class LoadRunnerTests(SimpleTestCase):
         with patch.object(
             runner.subprocess,
             "run",
-            return_value=CompletedProcess([], 0, stdout='{"cleaned": true}\n', stderr=""),
+            return_value=CompletedProcess(
+                [], 0, stdout='{"run_id":"test-run","cleaned":true}\n', stderr=""
+            ),
         ) as run:
-            self.assertEqual(runner.fixture(args, "cleanup"), {"cleaned": True})
+            self.assertEqual(
+                runner.fixture(args, "cleanup"), {"run_id": "test-run", "cleaned": True}
+            )
         command = run.call_args.args[0]
         self.assertEqual(
             command[:4], [runner.sys.executable, "manage.py", "load_test_data", "cleanup"]
@@ -198,6 +207,114 @@ class LoadRunnerTests(SimpleTestCase):
             with self.assertRaisesRegex(ValueError, "Unsupported fixture action"):
                 runner.fixture(args, "--help")
         run.assert_not_called()
+
+    def test_production_fixture_requires_preflight_before_any_database_access(self) -> None:
+        args = argparse.Namespace(
+            production=True,
+            run_id="test-run",
+            base_url="https://pilah-be-example.run.app/api/v1",
+            profile="minimal",
+        )
+        with patch.object(runner.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "completed preflight"):
+                runner.fixture(args, "audit")
+        run.assert_not_called()
+
+    def test_production_seed_uses_guarded_public_management_command(self) -> None:
+        with TemporaryDirectory() as folder:
+            deployment = SimpleNamespace(
+                api_base="https://pilah-be-test.as.a.run.app/api/v1",
+            )
+            accounts = Path(folder) / "accounts.json"
+            args = argparse.Namespace(
+                production=True,
+                run_id="test-run",
+                base_url=deployment.api_base,
+                profile="minimal",
+                accounts=accounts,
+                _production_deployment=deployment,
+            )
+            result = CompletedProcess(
+                [],
+                0,
+                stdout='{"run_id":"test-run","customers":21,"history":1029}\n',
+                stderr="",
+            )
+
+            with (
+                patch.object(
+                    runner,
+                    "production_database_environment",
+                    return_value=nullcontext({"DB_NAME": "pilah"}),
+                ) as database_environment,
+                patch.object(runner.subprocess, "run", return_value=result) as run,
+            ):
+                self.assertEqual(
+                    runner.fixture(args, "seed"),
+                    {"run_id": "test-run", "customers": 21, "history": 1029},
+                )
+
+            database_environment.assert_called_once_with(deployment)
+            command = run.call_args.args[0]
+            self.assertEqual(command[:4], ["python", "manage.py", "load_test_data", "seed"])
+            self.assertIn("--run-id", command)
+            self.assertIn("test-run", command)
+            self.assertIn("--confirm", command)
+            self.assertIn(runner.PRODUCTION_CONFIRMATION, command)
+            self.assertIn("--profile", command)
+            self.assertIn("minimal", command)
+            self.assertIn("--manifest", command)
+            self.assertIn(str(accounts.resolve()), command)
+            self.assertIn("--production-instance", command)
+            self.assertIn(runner.PRODUCTION_INSTANCE, command)
+            self.assertEqual(run.call_args.kwargs["env"], {"DB_NAME": "pilah"})
+            self.assertFalse(run.call_args.kwargs["shell"])
+
+    def test_fixture_rejects_staging_seed_before_health_or_remote_access(self) -> None:
+        args = argparse.Namespace(run_id="test-run", base_url=runner.STAGING)
+        with (
+            patch.object(runner.urllib.request, "urlopen") as request,
+            patch.object(runner.subprocess, "run") as run,
+        ):
+            with self.assertRaisesRegex(ValueError, "seeding through Fly staging"):
+                runner.fixture(args, "seed")
+        request.assert_not_called()
+        run.assert_not_called()
+
+    def test_production_fixture_suppresses_database_diagnostics(self) -> None:
+        deployment = SimpleNamespace(api_base="https://pilah-be-test.as.a.run.app/api/v1")
+        args = argparse.Namespace(
+            production=True,
+            run_id="test-run",
+            base_url=deployment.api_base,
+            profile="minimal",
+            _production_deployment=deployment,
+        )
+        with (
+            patch.object(
+                runner,
+                "production_database_environment",
+                return_value=nullcontext({"DB_NAME": "pilah"}),
+            ),
+            patch.object(
+                runner.subprocess,
+                "run",
+                return_value=CompletedProcess([], 1, stdout="", stderr="private DB detail"),
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "diagnostics suppressed") as caught:
+                runner.fixture(args, "audit")
+        self.assertNotIn("private DB detail", str(caught.exception))
+
+    def test_fixture_rejects_successful_command_without_json_audit(self) -> None:
+        args = argparse.Namespace(run_id="test-run", base_url="http://localhost:8000/api/v1")
+        with patch.object(
+            runner.subprocess,
+            "run",
+            return_value=CompletedProcess([], 0, stdout="not an audit result", stderr=""),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no valid audit result"):
+                runner.fixture(args, "audit")
 
     def test_staging_fixture_checks_health_and_runs_on_fly(self) -> None:
         args = argparse.Namespace(run_id="test-run", base_url=runner.STAGING)
@@ -255,7 +372,7 @@ class LoadRunnerTests(SimpleTestCase):
     def test_trial_plans_match_supported_levels_and_modes(self) -> None:
         args = argparse.Namespace(action="matrix", users=None, probe_role=None)
         trials = runner._build_trials(args)
-        self.assertEqual([trial[1] for trial in trials], [10, 10, 20, 20, 30, 30])
+        self.assertEqual([trial[1] for trial in trials], [10] * 3 + [20] * 3 + [30] * 3)
         self.assertEqual(trials[0][2], "realistic-10-1")
 
         args.action = "burst"
@@ -502,6 +619,39 @@ class LoadRunnerTests(SimpleTestCase):
                 self.assertTrue(result["passed"])
                 self.assertIs(popen.call_args.kwargs["shell"], False)
 
+    def test_k6_does_not_receive_unrelated_environment_secrets(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            accounts = root / "accounts.json"
+            accounts.write_text("{}")
+            args = argparse.Namespace(
+                output=root / "results",
+                base_url=runner.STAGING,
+                accounts=accounts,
+                probe_role=None,
+                probe_writes=0,
+            )
+            monitor_process = MagicMock()
+            seen_environment: dict[str, str] = {}
+
+            def k6(command: list[str], **kwargs: Any) -> CompletedProcess[str]:
+                nonlocal seen_environment
+                seen_environment = kwargs["env"]
+                Path(seen_environment["SUMMARY"]).write_text(json.dumps({"metrics": {}}))
+                return CompletedProcess(command, 0, stdout="", stderr="")
+
+            with (
+                patch.dict(runner.os.environ, {"PIL530_UNRELATED_SECRET": "do-not-forward"}),
+                patch.object(runner, "fixture", return_value={"integrity_errors": 0}),
+                patch.object(runner, "snapshot"),
+                patch.object(runner.subprocess, "Popen", return_value=monitor_process),
+                patch.object(runner.subprocess, "run", side_effect=k6),
+            ):
+                self.assertTrue(runner.run_trial(args, "realistic", 10, "env-check"))
+
+            self.assertNotIn("PIL530_UNRELATED_SECRET", seen_environment)
+            self.assertIn("BASE_URL", seen_environment)
+
     def test_k6_launch_failure_stops_monitor_and_closes_telemetry(self) -> None:
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -575,6 +725,109 @@ class LoadRunnerTests(SimpleTestCase):
             self.assertIsNone(unavailable["deployed_source_revision"])
             self.assertIn("unavailable", unavailable["deployed_source_revision_status"])
 
+    def test_production_snapshot_records_deployment_and_cloud_metrics(self) -> None:
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / "production.json"
+            deployment = SimpleNamespace(evidence=lambda: {"revision": "revision-1"})
+            args = argparse.Namespace(production=True, _production_deployment=deployment)
+
+            def git_output(command: list[str], **_kwargs: Any) -> str | bytes:
+                return "revision-1\n" if command[1] == "rev-parse" else b""
+
+            with (
+                patch.object(runner.subprocess, "check_output", side_effect=git_output),
+                patch.object(runner, "collect_metrics", return_value={"status": "collected"}) as metrics,
+            ):
+                runner.snapshot(output, args)
+
+            saved = json.loads(output.read_text())
+            self.assertEqual(saved["production_deployment"], {"revision": "revision-1"})
+            self.assertEqual(saved["cloud_metrics"], {"status": "collected"})
+            metrics.assert_called_once()
+
+        with TemporaryDirectory() as folder, self.assertRaisesRegex(
+            RuntimeError, "completed preflight"
+        ):
+            runner.snapshot(
+                Path(folder) / "missing-preflight.json",
+                argparse.Namespace(production=True),
+            )
+
+    def test_production_trial_stops_if_deployment_changes(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            deployment = SimpleNamespace(
+                api_base="https://pilah-be-test.as.a.run.app/api/v1",
+                revision="revision-1",
+                image="image-1",
+            )
+            args = argparse.Namespace(
+                output=root / "results",
+                base_url=deployment.api_base,
+                accounts=root / "accounts.json",
+                production=True,
+                _production_deployment=deployment,
+            )
+            changed = SimpleNamespace(
+                api_base=deployment.api_base, revision="revision-2", image=deployment.image
+            )
+            with (
+                patch.object(runner, "describe_production_service", return_value=changed),
+                patch.object(runner, "fixture") as fixture,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "deployment changed"):
+                    runner.run_trial(args, "realistic", 10, "changed-deployment")
+            fixture.assert_not_called()
+
+    def test_production_trial_passes_explicit_guard_to_k6_and_audits_results(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            deployment = SimpleNamespace(
+                api_base="https://pilah-be-test.as.a.run.app/api/v1",
+                revision="revision-1",
+                image="image-1",
+            )
+            args = argparse.Namespace(
+                output=root / "results",
+                base_url=deployment.api_base,
+                accounts=root / "accounts.json",
+                production=True,
+                _production_deployment=deployment,
+                probe_role=None,
+                probe_writes=0,
+            )
+
+            def run_k6(command: list[str], **kwargs: Any) -> CompletedProcess[str]:
+                Path(kwargs["env"]["SUMMARY"]).write_text(
+                    json.dumps({"metrics": {"new_writes": {"values": {"count": 1}}}})
+                )
+                return CompletedProcess(command, 0, stdout="", stderr="")
+
+            with (
+                patch.object(runner, "describe_production_service", return_value=deployment),
+                patch.object(
+                    runner,
+                    "fixture",
+                    side_effect=[{"reset": True}, {"integrity_errors": 0}],
+                ) as fixture,
+                patch.object(runner, "snapshot"),
+                patch.object(runner.subprocess, "run", side_effect=run_k6) as run,
+            ):
+                self.assertTrue(
+                    runner.run_trial(args, "realistic", 10, "production-smoke")
+                )
+
+            environment = run.call_args.kwargs["env"]
+            self.assertEqual(environment["PRODUCTION"], "1")
+            self.assertEqual(environment["PRODUCTION_CONFIRMATION"], runner.PRODUCTION_CONFIRMATION)
+            self.assertEqual(environment["PRODUCTION_API_URL"], deployment.api_base)
+            self.assertEqual(fixture.call_args_list[1].args[1], "audit")
+            result = json.loads(
+                (args.output / "production-smoke" / "result.json").read_text()
+            )
+            self.assertTrue(result["passed"])
+            self.assertEqual(result["expected_new_writes"], 1)
+
     def test_validation_errors_stop_invalid_cli_arguments_before_any_work(self) -> None:
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -596,6 +849,167 @@ class LoadRunnerTests(SimpleTestCase):
                     self.assertRaises(SystemExit),
                 ):
                     runner.main()
+
+    def test_validation_rejects_unsafe_seed_and_manifest_arguments(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest = root / "accounts.json"
+            manifest.write_text(json.dumps({"run_id": "test-run", "fixture_profile": "minimal"}))
+            common = ["--run-id", "test-run", "--output", str(root / "results")]
+            invalid = (
+                ["seed", *common, "--accounts", str(manifest)],
+                ["seed", *common, "--accounts", "relative-accounts.json"],
+                ["matrix", *common, "--accounts", str(root / "missing.json")],
+                ["matrix", *common, "--accounts", str(manifest)],
+                [
+                    "matrix",
+                    *common,
+                    "--accounts",
+                    str(manifest),
+                    "--probe-writes",
+                    "1",
+                ],
+                [
+                    "matrix",
+                    *common,
+                    "--accounts",
+                    str(manifest),
+                    "--probe-role",
+                    "pengelola",
+                ],
+                [
+                    "matrix",
+                    *common,
+                    "--accounts",
+                    str(manifest),
+                    "--base-url",
+                    "https://example.com/api/v1",
+                ],
+            )
+            for arguments in invalid:
+                with (
+                    self.subTest(arguments=arguments),
+                    patch.object(sys, "argv", ["run.py", *arguments]),
+                    redirect_stderr(StringIO()),
+                    self.assertRaises(SystemExit),
+                ):
+                    runner.main()
+
+    def test_production_cli_requires_confirmation_and_minimal_profile(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            accounts = root / "accounts.json"
+            accounts.write_text(
+                json.dumps({"run_id": "test-run", "fixture_profile": "minimal"})
+            )
+            common = [
+                "matrix",
+                "--accounts",
+                str(accounts),
+                "--run-id",
+                "test-run",
+                "--output",
+                str(root / "results"),
+                "--production",
+            ]
+            cases = (
+                (common, "requires --confirm-production"),
+                (
+                    [*common, "--confirm-production", runner.PRODUCTION_CONFIRMATION],
+                    "require --profile=minimal",
+                ),
+                (
+                    [
+                        "matrix",
+                        "--accounts",
+                        str(accounts),
+                        "--run-id",
+                        "test-run",
+                        "--output",
+                        str(root / "results"),
+                        "--confirm-production",
+                        runner.PRODUCTION_CONFIRMATION,
+                    ],
+                    "requires --production",
+                ),
+            )
+            for arguments, message in cases:
+                with (
+                    self.subTest(message=message),
+                    patch.object(sys, "argv", ["run.py", *arguments]),
+                    redirect_stderr(StringIO()),
+                    self.assertRaisesRegex(SystemExit, "2"),
+                ):
+                    runner.main()
+
+    def test_production_main_preflights_and_uses_verified_api_url(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            accounts = root / "accounts.json"
+            accounts.write_text(
+                json.dumps({"run_id": "test-run", "fixture_profile": "minimal"})
+            )
+            argv = [
+                "run.py",
+                "audit",
+                "--accounts",
+                str(accounts),
+                "--run-id",
+                "test-run",
+                "--output",
+                str(root / "results"),
+                "--profile",
+                "minimal",
+                "--production",
+                "--confirm-production",
+                runner.PRODUCTION_CONFIRMATION,
+                "--base-url",
+                "https://unverified.example/api/v1",
+            ]
+            deployment = SimpleNamespace(
+                api_base="https://pilah-be-test.as.a.run.app/api/v1"
+            )
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(runner, "describe_production_service", return_value=deployment),
+                patch.object(runner, "_run_single_action", return_value=True) as single_action,
+                patch.object(runner, "_run_trials") as run_trials,
+            ):
+                runner.main()
+            self.assertEqual(single_action.call_args.args[0].base_url, deployment.api_base)
+            run_trials.assert_not_called()
+
+    def test_production_main_stops_when_preflight_fails(self) -> None:
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            accounts = root / "accounts.json"
+            accounts.write_text(
+                json.dumps({"run_id": "test-run", "fixture_profile": "minimal"})
+            )
+            argv = [
+                "run.py",
+                "audit",
+                "--accounts",
+                str(accounts),
+                "--run-id",
+                "test-run",
+                "--output",
+                str(root / "results"),
+                "--profile",
+                "minimal",
+                "--production",
+                "--confirm-production",
+                runner.PRODUCTION_CONFIRMATION,
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(
+                    runner, "describe_production_service", side_effect=RuntimeError("preflight blocked")
+                ),
+                redirect_stderr(StringIO()),
+                self.assertRaisesRegex(SystemExit, "2"),
+            ):
+                runner.main()
 
     def test_auth_and_snapshot_actions_dispatch_without_load(self) -> None:
         with TemporaryDirectory() as folder:
@@ -620,7 +1034,8 @@ class LoadRunnerTests(SimpleTestCase):
                         authenticate.assert_called_once()
                         snapshot.assert_not_called()
                     else:
-                        snapshot.assert_called_once_with(root / "deployment.json")
+                        snapshot.assert_called_once()
+                        self.assertEqual(snapshot.call_args.args[0], root / "deployment.json")
                         authenticate.assert_not_called()
                     run_trial.assert_not_called()
 
@@ -670,7 +1085,9 @@ class LoadRunnerTests(SimpleTestCase):
                 patch.object(
                     runner.subprocess,
                     "run",
-                    return_value=CompletedProcess([], 0, stdout='{"cleaned":true}\n', stderr=""),
+                    return_value=CompletedProcess(
+                        [], 0, stdout='{"run_id":"test-run","cleaned":true}\n', stderr=""
+                    ),
                 ),
                 redirect_stdout(StringIO()),
             ):
