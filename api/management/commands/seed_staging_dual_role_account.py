@@ -52,6 +52,15 @@ password it finds to the shared reviewer one, so treating a stranger's account
 as a fixture would hand that account and whatever it is a member of to anyone
 holding that password. An existing account at a fixture address is therefore
 refused rather than adopted.
+
+Ownership settled, drift is repaired instead of refused. A reserved row can
+legitimately differ from its declared shape, because QA is expected to use
+these accounts: a pengurus can rename the bank they manage and edit a
+membership's address through the API. The seed runs after every deploy under
+``check=True``, so raising on an edit the product allows would turn using the
+fixture into a failed deployment step. Only differences the API cannot produce,
+such as an organisation type, a parent, a deactivated bank, or a membership
+pointing at another bank or user, still raise.
 """
 
 from argparse import ArgumentParser
@@ -224,14 +233,27 @@ class Command(BaseCommand):
                 status=BankSampah.Status.ACTIVE,
                 is_active=True,
             )
+        # None of these is reachable through the API: ``BankSampahSerializer``
+        # exposes neither ``jenis_organisasi`` nor ``parent``, and ``status``
+        # and ``is_active`` are read-only there. So any of them differing means
+        # something other than this fixture built the row.
         if (
-            bank.nama != nama
-            or bank.jenis_organisasi != BankSampah.OrganizationType.MANDIRI
+            bank.jenis_organisasi != BankSampah.OrganizationType.MANDIRI
             or bank.parent_id is not None
             or bank.status != BankSampah.Status.ACTIVE
             or not bank.is_active
         ):
             raise CommandError(IDENTITY_CONFLICT)
+        # The name is different: a pengurus can change it through
+        # ``PUT /api/v1/bank-sampah/me``, and the fixture user is the Pengurus
+        # Utama of this bank, so renaming it is a normal thing for a tester to
+        # try. Put the declared name back rather than refuse. Refusing would
+        # fail the deploy's seed step, which runs ``check=True``, over an edit
+        # the product allows, and the reserved id has already established that
+        # this row is the fixture's.
+        if bank.nama != nama:
+            bank.nama = nama
+            bank.save(update_fields=["nama", "updated_at"])
         return bank
 
     @staticmethod
@@ -379,17 +401,21 @@ class Command(BaseCommand):
                 status=Nasabah.Status.APPROVED,
             )
             return
-        if (
-            membership.bank_sampah_id != bank.pk
-            or membership.user_id not in (None, user.pk)
-            or membership.email.lower() != email
-        ):
+        # The bank and the owning user are identity: neither is writable
+        # through ``NasabahSerializer``, so a row at the reserved id pointing
+        # somewhere else was not built by this command.
+        if membership.bank_sampah_id != bank.pk or membership.user_id not in (None, user.pk):
             raise CommandError(IDENTITY_CONFLICT)
 
         fields: list[str] = []
         if membership.user_id is None:
             membership.user = user
             fields.append("user")
+        # The address on the membership is editable by a pengurus, the same
+        # way the bank's name is, so it is repaired rather than refused.
+        if membership.email.lower() != email:
+            membership.email = email
+            fields.append("email")
         if not membership.is_active:
             membership.is_active = True
             fields.append("is_active")

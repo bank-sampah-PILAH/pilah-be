@@ -350,10 +350,22 @@ class SeedStagingDualRoleAccountTests(TestCase):
         self.assertEqual(membership.status, Nasabah.Status.APPROVED)
         self.assertEqual(membership.bank_sampah_id, REVIEW_OWN_BANK_ID)
 
-    def test_a_membership_belonging_to_someone_else_is_reported(self) -> None:
+    def test_a_membership_owned_by_another_user_is_reported(self) -> None:
+        """Identity, not drift: ``user`` is not writable through the API.
+
+        A row at the reserved id that already belongs to a different account
+        cannot have come from this command, so it is refused. The address on it
+        is a separate matter, covered below.
+        """
+        someone_else = User.objects.create_user(
+            email="orang.lain@example.com",
+            nama="Orang Lain",
+            role=User.Role.NASABAH,
+            roles=[User.Role.NASABAH],
+        )
         Nasabah.objects.create(
             id=DUAL_ROLE_MEMBERSHIP_ID,
-            user=None,
+            user=someone_else,
             bank_sampah=self.review_bank,
             nomor="NAS-ORANGLAIN",
             nama="Orang Lain",
@@ -367,6 +379,50 @@ class SeedStagingDualRoleAccountTests(TestCase):
         with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
             self._seed()
 
+    def test_a_membership_moved_to_another_bank_is_reported(self) -> None:
+        other_bank = BankSampah.objects.create(
+            nama="Bank Sampah Lain",
+            no_hp_pic="",
+            jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+            status=BankSampah.Status.ACTIVE,
+            is_active=True,
+        )
+        Nasabah.objects.create(
+            id=DUAL_ROLE_MEMBERSHIP_ID,
+            user=None,
+            bank_sampah=other_bank,
+            nomor="NAS-BANKLAIN",
+            nama="Baris Lain",
+            alamat="Alamat lain",
+            no_hp="+6285550000997",
+            email=DUAL_ROLE_EMAIL,
+            is_active=True,
+            status=Nasabah.Status.APPROVED,
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
+    def test_an_edited_membership_address_is_put_back(self) -> None:
+        """The same class as the renamed bank, on the membership.
+
+        A pengurus can edit a customer's email, so the seed must not refuse
+        over it and fail the next deploy. The reserved id settles ownership;
+        the address is the fixture's to restore.
+        """
+        self._seed()
+        membership = Nasabah.objects.get(pk=DUAL_ROLE_MEMBERSHIP_ID)
+        membership.email = "diedit.penguji@example.com"
+        membership.save(update_fields=["email", "updated_at"])
+
+        self._seed()
+
+        membership.refresh_from_db()
+        self.assertEqual(membership.email, DUAL_ROLE_EMAIL)
+        self.assertEqual(membership.user_id, User.objects.get(email=DUAL_ROLE_EMAIL).pk)
+        self.assertEqual(membership.bank_sampah_id, REVIEW_OWN_BANK_ID)
+        self.assertEqual(Nasabah.objects.filter(pk=DUAL_ROLE_MEMBERSHIP_ID).count(), 1)
+
     def test_two_rows_for_one_fixture_email_are_reported(self) -> None:
         """``email__iexact`` can match more than one row, and then the command
         must refuse rather than pick one and rewrite it."""
@@ -379,14 +435,62 @@ class SeedStagingDualRoleAccountTests(TestCase):
             self._seed()
 
     def test_a_conflicting_bank_of_the_same_id_is_reported(self) -> None:
+        """A difference the API cannot produce still refuses.
+
+        ``BankSampahSerializer`` exposes neither ``jenis_organisasi`` nor
+        ``parent``, and ``status`` and ``is_active`` are read-only there, so a
+        row at the reserved id shaped like this was not built by the fixture.
+        A changed name is a different matter and is repaired below.
+        """
         BankSampah.objects.create(
             id=DUAL_ROLE_BANK_ID,
-            nama="Bank Sampah Lain",
+            nama=DUAL_ROLE_BANK_NAME,
             no_hp_pic="",
-            jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+            jenis_organisasi=BankSampah.OrganizationType.INDUK,
             status=BankSampah.Status.ACTIVE,
             is_active=True,
         )
 
         with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
             self._seed()
+
+    def test_an_inactive_bank_at_the_reserved_id_is_reported(self) -> None:
+        BankSampah.objects.create(
+            id=TWO_BANK_MANAGED_BANK_ID,
+            nama=TWO_BANK_MANAGED_BANK_NAME,
+            no_hp_pic="",
+            jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+            status=BankSampah.Status.PENDING,
+            is_active=False,
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
+    def test_a_bank_the_tester_renamed_is_put_back_rather_than_refused(self) -> None:
+        """Using the fixture must not break the next deploy.
+
+        The dual-role account is the Pengurus Utama of this bank, so it can
+        rename it through ``PUT /api/v1/bank-sampah/me``, and PIL-492 asks for
+        exactly that kind of hands-on run. The seed runs after every deploy
+        under ``check=True``, so raising here would fail the deployment's seed
+        step because somebody used the account as intended. The reserved id
+        already settles whose row it is, so put the declared name back.
+        """
+        self._seed()
+        bank = BankSampah.objects.get(pk=DUAL_ROLE_BANK_ID)
+        bank.nama = "Bank QA Dua Role (diedit penguji)"
+        bank.save(update_fields=["nama", "updated_at"])
+
+        self._seed()
+
+        self.assertEqual(BankSampah.objects.get(pk=DUAL_ROLE_BANK_ID).nama, DUAL_ROLE_BANK_NAME)
+        # Still one bank, and the account still resolves its own organisation.
+        self.assertEqual(BankSampah.objects.filter(pk=DUAL_ROLE_BANK_ID).count(), 1)
+        user = User.objects.get(email=DUAL_ROLE_EMAIL)
+        self.assertEqual(
+            AuthService.session_bank_data(user, active_role=User.Role.PENGELOLA)[
+                "bank_sampah_nama"
+            ],
+            DUAL_ROLE_BANK_NAME,
+        )
