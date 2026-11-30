@@ -88,8 +88,8 @@ class Command(BaseCommand):
         action = options["action"]
         manifest_path = options["manifest"]
         self.profile = options.get("profile", "full")
-        self.customer_count, self.history_count = FIXTURE_PROFILES[self.profile]
         self._validate_request(run_id, action, manifest_path, options)
+        self.customer_count, self.history_count = FIXTURE_PROFILES[self.profile]
         with transaction.atomic():
             result = self._run_action(run_id, action, manifest_path, options)
         self.stdout.write(json.dumps(result))
