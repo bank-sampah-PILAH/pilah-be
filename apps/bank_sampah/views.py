@@ -516,7 +516,11 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
         q = (self.request.query_params.get("q") or "").strip()
         # Threshold mirrors JenisSampahViewSet: a single character is noise.
         if len(q) >= 2:
-            qs = qs.filter(Q(nama__icontains=q) | Q(alamat__icontains=q) | Q(kota__icontains=q))
+            terms = Q(nama__icontains=q) | Q(alamat__icontains=q) | Q(kota__icontains=q)
+            kota_normal = normalisasi_kota(q)
+            if kota_normal:
+                terms |= Q(kota__icontains=kota_normal)
+            qs = qs.filter(terms)
         kota = (self.request.query_params.get("kota") or "").strip()
         if kota:
             # Bandingkan bentuk normal dan asli: normalisasi merapatkan spasi,

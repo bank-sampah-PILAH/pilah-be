@@ -153,7 +153,13 @@ class BankCoordinateApiTests(APITestCase):
                 self.assertIn("harus di antara", response.data["errors"][field][0])
 
     def test_me_put_updates_coordinates(self) -> None:
-        bank = BankSampah.objects.create(nama="Bank Lestari", alamat="Depok", kota="Depok")
+        bank = BankSampah.objects.create(
+            nama="Bank Lestari",
+            alamat="Depok",
+            kota="Depok",
+            koordinat_sumber="gps",
+            koordinat_akurasi_m=Decimal("12.50"),
+        )
         pengelola = self._pengelola_of(bank)
         self.client.force_authenticate(pengelola)
 
@@ -167,6 +173,54 @@ class BankCoordinateApiTests(APITestCase):
         bank.refresh_from_db()
         self.assertEqual(bank.latitude, Decimal("-6.362829"))
         self.assertEqual(bank.longitude, Decimal("106.828655"))
+        self.assertEqual(bank.koordinat_sumber, "")
+        self.assertIsNone(bank.koordinat_akurasi_m)
+
+    def test_me_coordinate_metadata_updates_and_validation(self) -> None:
+        bank = BankSampah.objects.create(
+            nama="Bank Lokasi",
+            alamat="Depok",
+            kota="Depok",
+            latitude=Decimal("-6.200000"),
+            longitude=Decimal("106.800000"),
+            koordinat_sumber="gps",
+            koordinat_akurasi_m=Decimal("12.50"),
+        )
+        self.client.force_authenticate(self._pengelola_of(bank))
+        url = "/api/v1/bank-sampah/me"
+
+        for invalid in ({"koordinat_sumber": "telepati"}, {"koordinat_akurasi_m": "-5"}):
+            with self.subTest(invalid=invalid):
+                response = self.client.put(url, invalid, format="json")
+                self.assertEqual(response.status_code, 422)
+                self.assertIn(next(iter(invalid)), response.data["errors"])
+        bank.refresh_from_db()
+        self.assertEqual(bank.koordinat_sumber, "gps")
+        self.assertEqual(bank.koordinat_akurasi_m, Decimal("12.50"))
+
+        response = self.client.put(url, {"latitude": "-6.200000"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        bank.refresh_from_db()
+        self.assertEqual(bank.koordinat_sumber, "gps")
+        self.assertEqual(bank.koordinat_akurasi_m, Decimal("12.50"))
+
+        response = self.client.put(
+            url, {"latitude": "-6.300000", "koordinat_sumber": "manual"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        bank.refresh_from_db()
+        self.assertEqual(bank.koordinat_sumber, "manual")
+        self.assertIsNone(bank.koordinat_akurasi_m)
+
+        response = self.client.put(
+            url,
+            {"longitude": "106.900000", "koordinat_sumber": "gps", "koordinat_akurasi_m": "5"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        bank.refresh_from_db()
+        self.assertEqual(bank.koordinat_sumber, "gps")
+        self.assertEqual(bank.koordinat_akurasi_m, Decimal("5.00"))
 
     def test_me_put_rejects_out_of_range_longitude(self) -> None:
         bank = BankSampah.objects.create(nama="Bank BTH", alamat="Depok", kota="Depok")
@@ -327,9 +381,13 @@ class BankDirectorySearchTests(APITestCase):
         self.assertEqual(self._names({"kota": "Kota "}), [])
         self.assertEqual(self._names({"kota": "Depok"}), ["Bank Garis Dua", "Bank Kosong"])
 
-    def test_q_still_matches_a_stored_kota_with_prefix(self) -> None:
-        # `q` stays raw text search: only the `kota` param is normalized.
-        self.assertEqual(self._names({"q": "Kabupaten Depok"}), [])
+    def test_q_normalizes_administrative_city_prefixes(self) -> None:
+        for q in ("Kota Depok", "Kabupaten Depok", "KAB. DEPOK", "kota  depok"):
+            with self.subTest(q=q):
+                self.assertEqual(self._names({"q": q}), ["Bank Garis Dua", "Bank Kosong"])
+        self.assertEqual(self._names({"q": "Kabupaten Bandung"}), [])
+        BankSampah.objects.create(nama="Bank Tanpa Kota", alamat="Jl. Itu", kota="")
+        self.assertEqual(self._names({"q": "Kabupaten Kota"}), [])
 
     def test_pagination_envelope_and_second_page(self) -> None:
         response = self.client.get(self.url, {"page_size": 1, "page": 1})

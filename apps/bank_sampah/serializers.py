@@ -38,6 +38,15 @@ def validate_longitude(value: Any) -> Any:
 
 class BankSampahSerializer(serializers.ModelSerializer[Model]):
     pengelola = serializers.SerializerMethodField()
+    koordinat_sumber = serializers.ChoiceField(
+        choices=SUMBER_KOORDINAT,
+        required=False,
+        allow_blank=True,
+        error_messages={"invalid_choice": "Sumber koordinat tidak dikenal"},
+    )
+    koordinat_akurasi_m = serializers.DecimalField(
+        required=False, allow_null=True, max_digits=8, decimal_places=2, min_value=0
+    )
 
     class Meta:
         model = BankSampah
@@ -65,6 +74,19 @@ class BankSampahSerializer(serializers.ModelSerializer[Model]):
 
     def validate_longitude(self, value: Any) -> Any:
         return validate_longitude(value)
+
+    def update(self, instance: Model, validated_data: dict[str, Any]) -> Model:
+        changed = any(
+            field in validated_data and validated_data[field] != getattr(instance, field)
+            for field in ("latitude", "longitude")
+        )
+        if changed:
+            if "koordinat_sumber" not in validated_data:
+                validated_data["koordinat_sumber"] = ""
+                validated_data["koordinat_akurasi_m"] = None
+            elif "koordinat_akurasi_m" not in validated_data:
+                validated_data["koordinat_akurasi_m"] = None
+        return super().update(instance, validated_data)
 
     def validate_nama(self, value: Any) -> Any:
         if len(value.strip()) < 3:
