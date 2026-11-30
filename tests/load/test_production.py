@@ -1,4 +1,5 @@
 import io
+import stat
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -104,33 +105,37 @@ class ProductionDeploymentTests(unittest.TestCase):
         deployment = production.validate_service(service_resource())
         proxy = Mock()
         proxy.poll.return_value = None
+        socket_root: Path | None = None
 
         with (
             patch.dict(
                 "os.environ", {"PATH": "/test/path", "UNRELATED_SECRET": "hidden"}, clear=True
             ),
-            patch.object(Path, "mkdir") as mkdir,
             patch.object(Path, "exists", return_value=True),
             patch("tests.load.production.subprocess.Popen", return_value=proxy) as popen,
-            patch("tests.load.production.shutil.rmtree") as remove_socket,
         ):
             with production.production_database_environment(deployment) as environment:
+                socket_root = Path(environment["DB_HOST"]).parent
                 self.assertEqual(environment["PATH"], "/test/path")
                 self.assertNotIn("UNRELATED_SECRET", environment)
+                self.assertNotEqual(socket_root, Path("/tmp/pil530-cloud-sql"))
+                self.assertEqual(socket_root.parent, Path("/tmp"))
+                self.assertEqual(stat.S_IMODE(socket_root.stat().st_mode), 0o700)
                 self.assertEqual(
-                    environment["DB_HOST"], f"/tmp/pil530-cloud-sql/{production.INSTANCE}"
+                    environment["DB_HOST"], str(socket_root / production.INSTANCE)
                 )
                 self.assertEqual(environment["DB_PASSWORD"], "test-only-password")
 
-            mkdir.assert_called_once_with(mode=0o700)
             proxy_args = popen.call_args.args[0]
             self.assertEqual(
-                proxy_args[:3], ["cloud-sql-proxy", "--unix-socket", "/tmp/pil530-cloud-sql"]
+                proxy_args[:3], ["cloud-sql-proxy", "--unix-socket", str(socket_root)]
             )
             self.assertFalse(popen.call_args.kwargs["shell"])
             proxy.terminate.assert_called_once_with()
             proxy.wait.assert_called_once_with(timeout=10)
-            remove_socket.assert_called_once_with(production.SOCKET_ROOT, ignore_errors=True)
+        self.assertIsNotNone(socket_root)
+        assert socket_root is not None
+        self.assertFalse(socket_root.exists())
 
     def test_proxy_cleanup_kills_process_after_timeout(self) -> None:
         deployment = production.validate_service(service_resource())
@@ -196,13 +201,6 @@ class ProductionDeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "refusing reuse"):
                 enter_database_environment(deployment)
         popen.assert_not_called()
-
-    def test_rejects_unexpected_cloud_sql_socket_root(self) -> None:
-        deployment = production.validate_service(service_resource())
-        with patch.object(production, "SOCKET_ROOT", Path("/tmp/unexpected")):
-            with self.assertRaisesRegex(RuntimeError, "socket path did not match"):
-                enter_database_environment(deployment)
-
 
 class ProductionMetricsTests(unittest.TestCase):
     def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:
