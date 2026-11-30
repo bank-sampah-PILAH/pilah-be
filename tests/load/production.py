@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+import stat
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -23,7 +24,6 @@ SERVICE = "pilah-be"
 INSTANCE = f"{PROJECT}:{REGION}:pilah-postgres"
 DATABASE = "pilah"
 DB_USER = "pilah"
-SOCKET_ROOT = Path("/tmp/pil530-cloud-sql")
 API_CONFIRMATION = "PIL-530-PRODUCTION-ONLY"
 MONITORING_API = "https://monitoring.googleapis.com/v3/projects"
 
@@ -120,9 +120,7 @@ def _container_environment(container: dict[str, Any]) -> dict[str, str]:
     return values
 
 
-def validate_service(
-    resource: dict[str, Any], requested_base_url: str | None = None
-) -> ProductionDeployment:
+def _service_parts(resource: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     if not isinstance(resource, dict):
         raise ValueError("Cloud Run service identity did not match the production allowlist")
     metadata = resource.get("metadata", {}) or {}
@@ -133,7 +131,10 @@ def validate_service(
     service_name = metadata.get("name", "").split("/")[-1]
     if service_name != SERVICE or not containers:
         raise ValueError("Cloud Run service identity did not match the production allowlist")
+    return status, template, containers[0]
 
+
+def _validate_traffic(status: dict[str, Any]) -> str:
     latest = status.get("latestReadyRevisionName", "")
     created = status.get("latestCreatedRevisionName", latest)
     traffic = [row for row in status.get("traffic", []) if row.get("percent", 0)]
@@ -147,11 +148,10 @@ def validate_service(
         )
     ):
         raise ValueError("Production traffic is not fully serving the latest ready revision")
+    return latest
 
-    cloud_sql_instance = _cloud_sql_instance(template)
-    if cloud_sql_instance != INSTANCE:
-        raise ValueError("Cloud Run SQL connection did not match the production allowlist")
 
+def _verified_api_base(status: dict[str, Any], requested_base_url: str | None) -> str:
     api_url = status.get("url", "").rstrip("/")
     parsed_url = urlsplit(api_url)
     if (
@@ -168,9 +168,12 @@ def validate_service(
     api_base = f"{api_url}/api/v1"
     if requested_base_url and requested_base_url.rstrip("/") != api_base:
         raise ValueError("Requested API URL does not match the verified production service")
+    return api_base
 
-    env = _container_environment(containers[0])
-    image = containers[0].get("image", "")
+
+def _validate_database_environment(container: dict[str, Any]) -> tuple[dict[str, str], str]:
+    env = _container_environment(container)
+    image = container.get("image", "")
     if (
         not image
         or env.get("PILAH_ENVIRONMENT") != "production"
@@ -183,6 +186,19 @@ def validate_service(
         or env.get("DB_PORT") != "5432"
     ):
         raise ValueError("Production database settings did not match the expected target")
+    return env, image
+
+
+def validate_service(
+    resource: dict[str, Any], requested_base_url: str | None = None
+) -> ProductionDeployment:
+    status, template, container = _service_parts(resource)
+    latest = _validate_traffic(status)
+    cloud_sql_instance = _cloud_sql_instance(template)
+    if cloud_sql_instance != INSTANCE:
+        raise ValueError("Cloud Run SQL connection did not match the production allowlist")
+    api_base = _verified_api_base(status, requested_base_url)
+    env, image = _validate_database_environment(container)
 
     return ProductionDeployment(
         api_base=api_base,
@@ -192,6 +208,23 @@ def validate_service(
         db_name=env["DB_NAME"],
         db_user=env["DB_USER"],
         db_password=env["DB_PASSWORD"],
+    )
+
+
+def _private_socket_root(path: Path) -> bool:
+    try:
+        resolved = path.resolve(strict=True)
+        root_stat = resolved.stat()
+        temp_root = Path(tempfile.gettempdir()).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return (
+        path == resolved
+        and resolved.parent == temp_root
+        and resolved.name.startswith("pil530-cloud-sql-")
+        and stat.S_ISDIR(root_stat.st_mode)
+        and stat.S_IMODE(root_stat.st_mode) == 0o700
+        and root_stat.st_uid == os.getuid()
     )
 
 
@@ -224,7 +257,7 @@ def describe_production_service(requested_base_url: str | None = None) -> Produc
     try:
         resource = json.loads(result.stdout)
         return validate_service(resource, requested_base_url)
-    except (TypeError, KeyError, ValueError, json.JSONDecodeError) as error:
+    except (TypeError, KeyError, ValueError) as error:
         if isinstance(error, ValueError) and str(error).startswith(
             (
                 "Cloud Run service identity",
@@ -241,82 +274,89 @@ def describe_production_service(requested_base_url: str | None = None) -> Produc
 
 @contextmanager
 def production_database_environment(deployment: ProductionDeployment) -> Iterator[dict[str, str]]:
-    socket_host = str(SOCKET_ROOT / INSTANCE)
-    if socket_host != f"/tmp/pil530-cloud-sql/{INSTANCE}":
-        raise RuntimeError("Cloud SQL socket path did not match the production allowlist")
     try:
-        SOCKET_ROOT.mkdir(mode=0o700)
-    except FileExistsError:
-        raise RuntimeError("Cloud SQL proxy socket path already exists; refusing reuse") from None
+        directory = tempfile.TemporaryDirectory(prefix="pil530-cloud-sql-")
+    except OSError:
+        raise RuntimeError("Could not create a private Cloud SQL socket directory") from None
 
-    proxy: subprocess.Popen[bytes] | None = None
-    try:
+    with directory as root_value:
+        socket_root = Path(root_value)
+        if not _private_socket_root(socket_root):
+            raise RuntimeError("Cloud SQL socket directory was not private")
+        socket_host = str(socket_root / INSTANCE)
+        proxy: subprocess.Popen[bytes] | None = None
         try:
-            proxy = subprocess.Popen(
-                ["cloud-sql-proxy", "--unix-socket", str(SOCKET_ROOT), INSTANCE],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-            )
-        except OSError:
-            raise RuntimeError(
-                "cloud-sql-proxy is unavailable; no production DB was contacted"
-            ) from None
-
-        socket_path = Path(socket_host)
-        for _ in range(40):
-            if proxy.poll() is not None:
-                raise RuntimeError("Cloud SQL proxy exited before creating its socket")
-            if socket_path.exists():
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("Cloud SQL proxy did not open the allowlisted socket")
-
-        environment = {
-            key: os.environ[key]
-            for key in (
-                "PATH",
-                "HOME",
-                "USER",
-                "TMPDIR",
-                "TEMP",
-                "LANG",
-                "LC_ALL",
-                "LD_LIBRARY_PATH",
-                "VIRTUAL_ENV",
-                "PYTHONPATH",
-            )
-            if key in os.environ
-        }
-        environment.update(
-            {
-                "DJANGO_SETTINGS_MODULE": "config.settings",
-                "DJANGO_DEBUG": "false",
-                "DJANGO_SECRET_KEY": "pil530-local-management-command-only",
-                "PILAH_ENVIRONMENT": "production",
-                "DB_ENGINE": "django.db.backends.postgresql",
-                "DB_NAME": deployment.db_name,
-                "DB_USER": deployment.db_user,
-                "DB_PASSWORD": deployment.db_password,
-                "DB_HOST": socket_host,
-                "DB_PORT": "5432",
-                "DB_CONN_MAX_AGE": "0",
-                "PILAH_LOAD_TEST_DB_INSTANCE": INSTANCE,
-                "PILAH_LOAD_TEST_DB_HOST": socket_host,
-                "GS_BUCKET_NAME": "",
-            }
-        )
-        yield environment
-    finally:
-        if proxy is not None:
-            proxy.terminate()
             try:
-                proxy.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proxy.kill()
-                proxy.wait(timeout=10)
-        shutil.rmtree(SOCKET_ROOT, ignore_errors=True)
+                proxy = subprocess.Popen(
+                    ["cloud-sql-proxy", "--unix-socket", str(socket_root), INSTANCE],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
+                )
+            except OSError:
+                raise RuntimeError(
+                    "cloud-sql-proxy is unavailable; no production DB was contacted"
+                ) from None
+
+            socket_path = Path(socket_host)
+            for _ in range(40):
+                if proxy.poll() is not None:
+                    raise RuntimeError("Cloud SQL proxy exited before creating its socket")
+                if socket_path.exists():
+                    break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError("Cloud SQL proxy did not open the allowlisted socket")
+
+            environment = {
+                key: os.environ[key]
+                for key in (
+                    "PATH",
+                    "HOME",
+                    "USER",
+                    "TMPDIR",
+                    "TEMP",
+                    "LANG",
+                    "LC_ALL",
+                    "LD_LIBRARY_PATH",
+                    "VIRTUAL_ENV",
+                    "PYTHONPATH",
+                )
+                if key in os.environ
+            }
+            environment.update(
+                {
+                    "DJANGO_SETTINGS_MODULE": "config.settings",
+                    "DJANGO_DEBUG": "false",
+                    "DJANGO_SECRET_KEY": "pil530-local-management-command-only",
+                    "PILAH_ENVIRONMENT": "production",
+                    "DB_ENGINE": "django.db.backends.postgresql",
+                    "DB_NAME": deployment.db_name,
+                    "DB_USER": deployment.db_user,
+                    "DB_PASSWORD": deployment.db_password,
+                    "DB_HOST": socket_host,
+                    "DB_PORT": "5432",
+                    "DB_CONN_MAX_AGE": "0",
+                    "PILAH_LOAD_TEST_DB_INSTANCE": INSTANCE,
+                    "PILAH_LOAD_TEST_DB_HOST": socket_host,
+                    "PILAH_LOAD_TEST_SOCKET_ROOT": str(socket_root),
+                    "GS_BUCKET_NAME": "",
+                }
+            )
+            yield environment
+        finally:
+            _stop_proxy(proxy)
+
+
+def _stop_proxy(proxy: subprocess.Popen[bytes] | None) -> None:
+    if proxy is None:
+        return
+    proxy.terminate()
+    try:
+        proxy.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proxy.kill()
+        proxy.wait(timeout=10)
 
 
 def _read_metric_page(
@@ -398,7 +438,7 @@ def collect_metrics(start_time: datetime, end_time: datetime | None = None) -> d
                 "status": "sampled" if series else "no samples returned",
                 "series": [_clean_series(row) for row in series],
             }
-        except (OSError, subprocess.SubprocessError, urllib.error.URLError, ValueError):
+        except (OSError, subprocess.SubprocessError, ValueError):
             result["metrics"][name] = {"status": "unavailable", "series": []}
     result["status"] = "collected"
     return result
