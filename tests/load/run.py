@@ -292,7 +292,9 @@ def _raise_fixture_failure(
 def _parse_fixture_result(stdout: str, run_id: str, action: str) -> dict[str, Any]:
     # Fly's connection banner can precede JSON; accept only expected audit fields.
     try:
-        data = json.loads(next(line for line in reversed(stdout.splitlines()) if line.startswith("{")))
+        data = json.loads(
+            next(line for line in reversed(stdout.splitlines()) if line.startswith("{"))
+        )
     except (StopIteration, json.JSONDecodeError):
         raise RuntimeError(f"Fixture {action} returned no valid audit result") from None
     return sanitize_fixture_result(data, run_id, action)
@@ -544,9 +546,7 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     _validate_probe_args(parser, args)
 
 
-def _validate_production_args(
-    parser: argparse.ArgumentParser, args: argparse.Namespace
-) -> None:
+def _validate_production_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.confirm_production != PRODUCTION_CONFIRMATION:
         parser.error(f"Production requires --confirm-production={PRODUCTION_CONFIRMATION}")
     if args.profile != "minimal":

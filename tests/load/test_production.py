@@ -123,15 +123,11 @@ class ProductionDeploymentTests(unittest.TestCase):
                 self.assertNotEqual(socket_root, Path("/tmp/pil530-cloud-sql"))
                 self.assertEqual(socket_root.parent, Path("/tmp"))
                 self.assertEqual(stat.S_IMODE(socket_root.stat().st_mode), 0o700)
-                self.assertEqual(
-                    environment["DB_HOST"], str(socket_root / production.INSTANCE)
-                )
+                self.assertEqual(environment["DB_HOST"], str(socket_root / production.INSTANCE))
                 self.assertEqual(environment["DB_PASSWORD"], "test-only-password")
 
             proxy_args = popen.call_args.args[0]
-            self.assertEqual(
-                proxy_args[:3], ["cloud-sql-proxy", "--unix-socket", str(socket_root)]
-            )
+            self.assertEqual(proxy_args[:3], ["cloud-sql-proxy", "--unix-socket", str(socket_root)])
             self.assertFalse(popen.call_args.kwargs["shell"])
             proxy.terminate.assert_called_once_with()
             proxy.wait.assert_called_once_with(timeout=10)
@@ -195,7 +191,9 @@ class ProductionDeploymentTests(unittest.TestCase):
                 side_effect=OSError("temp directory unavailable"),
             ),
             patch("tests.load.production.subprocess.Popen") as popen,
-            self.assertRaisesRegex(RuntimeError, "Could not create a private Cloud SQL socket directory"),
+            self.assertRaisesRegex(
+                RuntimeError, "Could not create a private Cloud SQL socket directory"
+            ),
         ):
             enter_database_environment(deployment)
         popen.assert_not_called()
@@ -228,6 +226,7 @@ class ProductionDeploymentTests(unittest.TestCase):
                 popen.assert_not_called()
             finally:
                 socket_root.chmod(0o700)
+
 
 class ProductionMetricsTests(unittest.TestCase):
     def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:

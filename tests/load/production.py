@@ -120,7 +120,9 @@ def _container_environment(container: dict[str, Any]) -> dict[str, str]:
     return values
 
 
-def _service_parts(resource: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def _service_parts(
+    resource: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     if not isinstance(resource, dict):
         raise ValueError("Cloud Run service identity did not match the production allowlist")
     metadata = resource.get("metadata", {}) or {}
@@ -139,7 +141,8 @@ def _validate_traffic(status: dict[str, Any]) -> str:
     created = status.get("latestCreatedRevisionName", latest)
     traffic = [row for row in status.get("traffic", []) if row.get("percent", 0)]
     if (
-        not latest
+        not isinstance(latest, str)
+        or not latest
         or created != latest
         or sum(row.get("percent", 0) for row in traffic) != 100
         or any(

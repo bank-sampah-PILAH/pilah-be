@@ -194,9 +194,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _validate_seed_manifest(manifest_path: Path | None) -> None:
-        if (
-            manifest_path is None or not manifest_path.is_absolute() or manifest_path.exists()
-        ):
+        if manifest_path is None or not manifest_path.is_absolute() or manifest_path.exists():
             raise CommandError("seed requires a new absolute --manifest path outside Git")
         safe_path = Command._private_manifest_path(manifest_path)
         if any((parent / ".git").exists() for parent in safe_path.parents):
