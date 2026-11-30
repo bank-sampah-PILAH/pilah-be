@@ -673,7 +673,7 @@ class APISpecTests(APITransactionTestCase):
             status=Nasabah.Status.APPROVED,
         )
         view = cast(Any, JadwalKegiatanViewSet())
-        view.request = Mock(user=nasabah_user, query_params={})
+        view.request = Mock(user=nasabah_user, auth=None, query_params={})
         view.action = "list"
 
         queryset = view.get_queryset()
