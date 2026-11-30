@@ -264,44 +264,70 @@ class Command(BaseCommand):
         ):
             raise CommandError(IDENTITY_CONFLICT)
 
-        fields: list[str] = []
-        # ``roles`` is set before any membership is written: Nasabah.clean
-        # refuses a membership whose user does not already hold the nasabah
-        # role, and the dual-role account gains its membership in this same
-        # transaction.
-        if sorted(user.roles or []) != sorted(roles):
-            user.roles = list(roles)
-            fields.append("roles")
-        if user.role != role:
-            user.role = role
-            fields.append("role")
-        if bank is not None and user.bank_sampah_id != bank.pk:
-            user.bank_sampah = bank
-            fields.append("bank_sampah")
-        if user.is_primary_pengelola != is_primary:
-            user.is_primary_pengelola = is_primary
-            fields.append("is_primary_pengelola")
-        if not user.nama:
-            user.nama = name
-            fields.append("nama")
-        if not user.is_profile_complete:
-            user.is_profile_complete = True
-            fields.append("is_profile_complete")
-        if not user.email_verified:
-            user.email_verified = True
-            fields.append("email_verified")
-        if not user.no_hp:
-            user.no_hp = no_hp
-            fields.append("no_hp")
-        if not user.alamat:
-            user.alamat = alamat
-            fields.append("alamat")
+        fields = Command._repair_fixture_fields(
+            user,
+            name=name,
+            role=role,
+            roles=roles,
+            bank=bank,
+            is_primary=is_primary,
+            no_hp=no_hp,
+            alamat=alamat,
+        )
         if not user.check_password(password):
             user.set_password(password)
             fields.append("password")
         if fields:
             user.save(update_fields=[*fields, "updated_at"])
         return user
+
+    @staticmethod
+    def _repair_fixture_fields(
+        user: User,
+        *,
+        name: str,
+        role: str,
+        roles: list[str],
+        bank: BankSampah | None,
+        is_primary: bool,
+        no_hp: str,
+        alamat: str,
+    ) -> list[str]:
+        """Bring an existing fixture row back to its declared shape.
+
+        Returns the names to pass as ``update_fields``. Split out of
+        ``_ensure_user`` to keep that one readable: the repairs are a list of
+        independent field rules, and reading them as one is easier than reading
+        them threaded through the lookup and the identity guard.
+        """
+        fields: list[str] = []
+        # ``roles`` is repaired before any membership is written: Nasabah.clean
+        # refuses a membership whose user does not already hold the nasabah
+        # role, and the dual-role account gains its membership in the same
+        # transaction. Compared as sets so a reordering is not a write.
+        if sorted(user.roles or []) != sorted(roles):
+            user.roles = list(roles)
+            fields.append("roles")
+        if bank is not None and user.bank_sampah_id != bank.pk:
+            user.bank_sampah = bank
+            fields.append("bank_sampah")
+        # Fields the fixture owns outright, so any other value is repaired.
+        for attribute, declared in (
+            ("role", role),
+            ("is_primary_pengelola", is_primary),
+            ("is_profile_complete", True),
+            ("email_verified", True),
+        ):
+            if getattr(user, attribute) != declared:
+                setattr(user, attribute, declared)
+                fields.append(attribute)
+        # Fields a human may have filled in on staging, so only a blank is
+        # filled and an existing value is left alone.
+        for attribute, declared in (("nama", name), ("no_hp", no_hp), ("alamat", alamat)):
+            if not getattr(user, attribute):
+                setattr(user, attribute, declared)
+                fields.append(attribute)
+        return fields
 
     @staticmethod
     def _ensure_membership(

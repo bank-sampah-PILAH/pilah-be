@@ -8,6 +8,7 @@ from api.management.commands.seed_staging_dual_role_account import (
     DUAL_ROLE_BANK_NAME,
     DUAL_ROLE_EMAIL,
     DUAL_ROLE_MEMBERSHIP_ID,
+    DUAL_ROLE_NAME,
     TWO_BANK_EMAIL,
     TWO_BANK_MANAGED_BANK_ID,
     TWO_BANK_MANAGED_BANK_NAME,
@@ -146,6 +147,51 @@ class SeedStagingDualRoleAccountTests(TestCase):
                     self.assertEqual(sorted(session["user"]["roles"]), ["nasabah", "pengelola"])
                     self.assertTrue(session["access_token"])
                     self.assertTrue(session["refresh_token"])
+
+    def test_a_half_built_fixture_row_is_repaired_into_shape(self) -> None:
+        """An earlier run, or a hand edit on staging, must not leave it stuck.
+
+        The repair path is the one that runs on every seed after the first, and
+        a row that is almost right is the interesting case: single role,
+        unverified, no phone. Seeding again has to finish the job rather than
+        skip it because the email already exists.
+        """
+        User.objects.create_user(
+            email=DUAL_ROLE_EMAIL,
+            nama="",
+            role=User.Role.PENGELOLA,
+            roles=[User.Role.PENGELOLA],
+            password="SomethingElse-74!",
+        )
+
+        self._seed()
+
+        user = User.objects.get(email=DUAL_ROLE_EMAIL)
+        self.assertEqual(sorted(user.roles), ["nasabah", "pengelola"])
+        self.assertEqual(user.bank_sampah_id, DUAL_ROLE_BANK_ID)
+        self.assertTrue(user.email_verified)
+        self.assertTrue(user.is_profile_complete)
+        self.assertTrue(user.is_primary_pengelola)
+        self.assertEqual(user.nama, DUAL_ROLE_NAME)
+        self.assertTrue(user.no_hp)
+        # Repaired all the way to a working login, including the password.
+        with override_settings(PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=()):
+            session = AuthService.login_with_password(DUAL_ROLE_EMAIL, FIXTURE_PASSWORD)
+        self.assertEqual(session["user"]["role"], User.Role.PENGELOLA)
+
+    def test_a_filled_in_field_is_left_alone(self) -> None:
+        """Only blanks are filled. A name somebody set on staging survives."""
+        User.objects.create_user(
+            email=TWO_BANK_EMAIL,
+            nama="Nama Yang Sudah Diisi",
+            role=User.Role.NASABAH,
+            roles=[User.Role.NASABAH],
+            password=FIXTURE_PASSWORD,
+        )
+
+        self._seed()
+
+        self.assertEqual(User.objects.get(email=TWO_BANK_EMAIL).nama, "Nama Yang Sudah Diisi")
 
     def test_a_wrong_password_is_still_refused(self) -> None:
         self._seed()
