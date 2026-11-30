@@ -162,6 +162,7 @@ def fixture(
             raise RuntimeError("Production fixture access requires a completed preflight")
         base_url = deployment.api_base
     else:
+        deployment = None
         base_url = target_url(args.base_url)
 
     if action == "seed" and base_url == STAGING:
@@ -178,7 +179,7 @@ def fixture(
         expected_drafts,
         expected_payouts,
     )
-    result = _execute_fixture_command(command, base_url, production, deployment)
+    result = _execute_fixture_command(command, base_url, deployment)
     if result.returncode:
         _raise_fixture_failure(result, production, action)
     return _parse_fixture_result(result.stdout, run_id, action)
@@ -250,7 +251,6 @@ def _staging_fixture_command(command: list[str]) -> list[str]:
 def _execute_fixture_command(
     command: list[str],
     base_url: str,
-    production: bool,
     deployment: ProductionDeployment | None,
 ) -> subprocess.CompletedProcess[str]:
     if base_url == STAGING:
@@ -262,9 +262,7 @@ def _execute_fixture_command(
             timeout=180,
             shell=False,
         )
-    if production:
-        if deployment is None:
-            raise RuntimeError("Production fixture access requires a completed preflight")
+    if deployment is not None:
         with production_database_environment(deployment) as production_environment:
             return subprocess.run(
                 command,
@@ -570,16 +568,15 @@ def _validate_manifest_args(parser: argparse.ArgumentParser, args: argparse.Name
             parser.error("seed requires a new accounts manifest path")
         if not args.accounts.is_absolute():
             parser.error("seed requires an absolute accounts manifest path")
-        return
-
-    try:
-        manifest = json.loads(args.accounts.read_text())
-    except (OSError, json.JSONDecodeError):
-        parser.error("accounts manifest could not be read")
-    if args.run_id != manifest.get("run_id"):
-        parser.error("run-id must match the account manifest")
-    if manifest.get("fixture_profile", "full") != args.profile:
-        parser.error("fixture profile must match the account manifest")
+    else:
+        try:
+            manifest = json.loads(args.accounts.read_text())
+        except (OSError, json.JSONDecodeError):
+            parser.error("accounts manifest could not be read")
+        if args.run_id != manifest.get("run_id"):
+            parser.error("run-id must match the account manifest")
+        if manifest.get("fixture_profile", "full") != args.profile:
+            parser.error("fixture profile must match the account manifest")
 
 
 def _validate_probe_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
