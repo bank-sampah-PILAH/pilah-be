@@ -260,9 +260,9 @@ class Command(BaseCommand):
         user_model.objects.filter(pk__in=self.user_ids(run_id)).delete()
         # Price versions are append-only and PROTECT their fixture bank/type.
         # Keep those rows with explicitly inactive archival parents.
-        JenisSampah.objects.filter(
-            bank_sampah_id=bank_id, pk=fixture_id(run_id, "jenis")
-        ).update(is_active=False)
+        JenisSampah.objects.filter(bank_sampah_id=bank_id, pk=fixture_id(run_id, "jenis")).update(
+            is_active=False
+        )
         BankSampah.objects.filter(pk=bank_id).update(is_active=False)
         retained_prices = HargaSampah.objects.filter(bank_sampah_id=bank_id).count()
         return {
