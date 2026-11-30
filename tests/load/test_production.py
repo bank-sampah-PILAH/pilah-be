@@ -74,30 +74,27 @@ class ProductionDeploymentTests(unittest.TestCase):
             production.validate_service([])  # type: ignore[arg-type]
 
     def test_preflight_suppresses_command_failures_and_rejects_invalid_json(self) -> None:
-        with patch.object(production.subprocess, "run", side_effect=FileNotFoundError):
+        with patch("tests.load.production.subprocess.run", side_effect=FileNotFoundError):
             with self.assertRaisesRegex(RuntimeError, "Could not inspect"):
                 production.describe_production_service()
 
-        with patch.object(
-            production.subprocess,
-            "run",
+        with patch(
+            "tests.load.production.subprocess.run",
             return_value=Mock(returncode=1, stdout="", stderr="secret"),
         ):
             with self.assertRaisesRegex(RuntimeError, "diagnostic output was suppressed") as caught:
                 production.describe_production_service()
             self.assertNotIn("secret", str(caught.exception))
 
-        with patch.object(
-            production.subprocess,
-            "run",
+        with patch(
+            "tests.load.production.subprocess.run",
             return_value=Mock(returncode=0, stdout="not-json", stderr=""),
         ):
             with self.assertRaisesRegex(RuntimeError, "response was invalid"):
                 production.describe_production_service()
 
-        with patch.object(
-            production.subprocess,
-            "run",
+        with patch(
+            "tests.load.production.subprocess.run",
             return_value=Mock(returncode=0, stdout="{}", stderr=""),
         ):
             with self.assertRaisesRegex(ValueError, "service identity"):
@@ -114,8 +111,8 @@ class ProductionDeploymentTests(unittest.TestCase):
             ),
             patch.object(Path, "mkdir") as mkdir,
             patch.object(Path, "exists", return_value=True),
-            patch.object(production.subprocess, "Popen", return_value=proxy) as popen,
-            patch.object(production.shutil, "rmtree") as remove_socket,
+            patch("tests.load.production.subprocess.Popen", return_value=proxy) as popen,
+            patch("tests.load.production.shutil.rmtree") as remove_socket,
         ):
             with production.production_database_environment(deployment) as environment:
                 self.assertEqual(environment["PATH"], "/test/path")
@@ -144,8 +141,8 @@ class ProductionDeploymentTests(unittest.TestCase):
         with (
             patch.object(Path, "mkdir"),
             patch.object(Path, "exists", return_value=True),
-            patch.object(production.subprocess, "Popen", return_value=proxy),
-            patch.object(production.shutil, "rmtree"),
+            patch("tests.load.production.subprocess.Popen", return_value=proxy),
+            patch("tests.load.production.shutil.rmtree"),
         ):
             with production.production_database_environment(deployment):
                 pass
@@ -158,8 +155,8 @@ class ProductionDeploymentTests(unittest.TestCase):
         deployment = production.validate_service(service_resource())
         with (
             patch.object(Path, "mkdir"),
-            patch.object(production.subprocess, "Popen", side_effect=OSError("missing")),
-            patch.object(production.shutil, "rmtree") as remove_socket,
+            patch("tests.load.production.subprocess.Popen", side_effect=OSError("missing")),
+            patch("tests.load.production.shutil.rmtree") as remove_socket,
         ):
             with self.assertRaisesRegex(RuntimeError, "no production DB was contacted"):
                 enter_database_environment(deployment)
@@ -170,8 +167,8 @@ class ProductionDeploymentTests(unittest.TestCase):
         with (
             patch.object(Path, "mkdir"),
             patch.object(Path, "exists", return_value=False),
-            patch.object(production.subprocess, "Popen", return_value=exited_proxy),
-            patch.object(production.shutil, "rmtree"),
+            patch("tests.load.production.subprocess.Popen", return_value=exited_proxy),
+            patch("tests.load.production.shutil.rmtree"),
         ):
             with self.assertRaisesRegex(RuntimeError, "exited before creating its socket"):
                 enter_database_environment(deployment)
@@ -184,9 +181,9 @@ class ProductionDeploymentTests(unittest.TestCase):
         with (
             patch.object(Path, "mkdir"),
             patch.object(Path, "exists", return_value=False),
-            patch.object(production.subprocess, "Popen", return_value=proxy),
-            patch.object(production.time, "sleep"),
-            patch.object(production.shutil, "rmtree"),
+            patch("tests.load.production.subprocess.Popen", return_value=proxy),
+            patch("tests.load.production.time.sleep"),
+            patch("tests.load.production.shutil.rmtree"),
         ):
             with self.assertRaisesRegex(RuntimeError, "did not open the allowlisted socket"):
                 enter_database_environment(deployment)
@@ -194,7 +191,7 @@ class ProductionDeploymentTests(unittest.TestCase):
 
         with (
             patch.object(Path, "mkdir", side_effect=FileExistsError),
-            patch.object(production.subprocess, "Popen") as popen,
+            patch("tests.load.production.subprocess.Popen") as popen,
         ):
             with self.assertRaisesRegex(RuntimeError, "refusing reuse"):
                 enter_database_environment(deployment)
@@ -210,7 +207,9 @@ class ProductionDeploymentTests(unittest.TestCase):
 class ProductionMetricsTests(unittest.TestCase):
     def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:
         response = io.BytesIO(b'{"timeSeries":[]}')
-        with patch.object(production.urllib.request, "urlopen", return_value=response) as urlopen:
+        with patch(
+            "tests.load.production.urllib.request.urlopen", return_value=response
+        ) as urlopen:
             self.assertEqual(
                 production._read_metric_page("test-token", "metric-filter", "start", "end", "next"),
                 {"timeSeries": []},
@@ -220,22 +219,24 @@ class ProductionMetricsTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
         self.assertIn("pageToken=next", request.full_url)
 
-        with patch.object(production.urllib.request, "urlopen", return_value=io.BytesIO(b"[]")):
+        with patch("tests.load.production.urllib.request.urlopen", return_value=io.BytesIO(b"[]")):
             with self.assertRaisesRegex(RuntimeError, "invalid metrics response"):
                 production._read_metric_page("test-token", "filter", "start", "end")
 
     def test_collect_metrics_handles_missing_token_pagination_and_unavailable_series(self) -> None:
         start = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        with patch.object(
-            production.subprocess, "run", return_value=Mock(returncode=1, stdout="", stderr="")
+        with patch(
+            "tests.load.production.subprocess.run",
+            return_value=Mock(returncode=1, stdout="", stderr=""),
         ):
             unavailable = production.collect_metrics(start)
         self.assertEqual(
             unavailable["status"], "unavailable: could not obtain Cloud Monitoring credentials"
         )
 
-        with patch.object(
-            production.subprocess, "run", return_value=Mock(returncode=0, stdout="  ", stderr="")
+        with patch(
+            "tests.load.production.subprocess.run",
+            return_value=Mock(returncode=0, stdout="  ", stderr=""),
         ):
             unavailable = production.collect_metrics(start)
         self.assertEqual(
@@ -246,11 +247,12 @@ class ProductionMetricsTests(unittest.TestCase):
             {"timeSeries": [sample_series()], "nextPageToken": "page-2"},
             {"timeSeries": [sample_series()]},
             urllib.error.URLError("unavailable"),
-            *({"timeSeries": []} for _ in range(len(production.METRIC_FILTERS) - 2)),
         ]
+        responses.extend({"timeSeries": []} for _ in range(len(production.METRIC_FILTERS) - 2))
         with (
-            patch.object(
-                production.subprocess, "run", return_value=Mock(returncode=0, stdout="test-token\n")
+            patch(
+                "tests.load.production.subprocess.run",
+                return_value=Mock(returncode=0, stdout="test-token\n"),
             ),
             patch.object(production, "_read_metric_page", side_effect=responses) as read_page,
         ):
