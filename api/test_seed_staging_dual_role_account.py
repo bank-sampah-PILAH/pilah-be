@@ -9,9 +9,11 @@ from api.management.commands.seed_staging_dual_role_account import (
     DUAL_ROLE_EMAIL,
     DUAL_ROLE_MEMBERSHIP_ID,
     DUAL_ROLE_NAME,
+    DUAL_ROLE_USER_ID,
     TWO_BANK_EMAIL,
     TWO_BANK_MANAGED_BANK_ID,
     TWO_BANK_MANAGED_BANK_NAME,
+    TWO_BANK_USER_ID,
 )
 from api.management.commands.seed_staging_review_account import (
     REVIEW_OWN_BANK_ID,
@@ -155,8 +157,13 @@ class SeedStagingDualRoleAccountTests(TestCase):
         a row that is almost right is the interesting case: single role,
         unverified, no phone. Seeding again has to finish the job rather than
         skip it because the email already exists.
+
+        The row carries the reserved primary key, because that is what an
+        earlier run of this command leaves behind and it is the only thing that
+        makes the row repairable at all.
         """
         User.objects.create_user(
+            id=DUAL_ROLE_USER_ID,
             email=DUAL_ROLE_EMAIL,
             nama="",
             role=User.Role.PENGELOLA,
@@ -182,6 +189,7 @@ class SeedStagingDualRoleAccountTests(TestCase):
     def test_a_filled_in_field_is_left_alone(self) -> None:
         """Only blanks are filled. A name somebody set on staging survives."""
         User.objects.create_user(
+            id=TWO_BANK_USER_ID,
             email=TWO_BANK_EMAIL,
             nama="Nama Yang Sudah Diisi",
             role=User.Role.NASABAH,
@@ -234,6 +242,84 @@ class SeedStagingDualRoleAccountTests(TestCase):
 
         with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
             self._seed()
+
+    def test_an_existing_password_account_at_a_fixture_address_is_refused(self) -> None:
+        """The takeover this command must not perform.
+
+        An ordinary password account can look exactly like a half-built fixture:
+        active, no Google subject, no managed bank, the nasabah role. Nothing
+        about its shape says whose it is. Adopting it would reset its password
+        to the shared reviewer one, verify it and grant it the fixture roles,
+        while its membership at an unrelated bank stayed attached, so every
+        reviewer holding that password would reach a stranger's savings. The
+        reserved primary key is what tells the two apart, and this row does not
+        hold one.
+        """
+        other_bank = BankSampah.objects.create(
+            nama="Bank Sampah Orang Lain",
+            no_hp_pic="",
+            jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+            status=BankSampah.Status.ACTIVE,
+            is_active=True,
+        )
+        real_user = User.objects.create_user(
+            email=DUAL_ROLE_EMAIL,
+            nama="Orang Sungguhan",
+            role=User.Role.NASABAH,
+            roles=[User.Role.NASABAH],
+            password="PasswordDiaSendiri-74!",
+        )
+        membership = Nasabah.objects.create(
+            user=real_user,
+            bank_sampah=other_bank,
+            nomor="NAS-MILIKDIA",
+            nama="Orang Sungguhan",
+            alamat="Alamat dia",
+            no_hp="+6285550000111",
+            email=DUAL_ROLE_EMAIL,
+            is_active=True,
+            status=Nasabah.Status.APPROVED,
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
+        real_user.refresh_from_db()
+        self.assertTrue(real_user.check_password("PasswordDiaSendiri-74!"))
+        self.assertFalse(real_user.check_password(FIXTURE_PASSWORD))
+        self.assertFalse(real_user.email_verified)
+        self.assertEqual(real_user.roles, [User.Role.NASABAH])
+        self.assertIsNone(real_user.bank_sampah_id)
+        self.assertFalse(real_user.is_primary_pengelola)
+        # Its own membership is untouched, and no fixture row was written.
+        membership.refresh_from_db()
+        self.assertEqual(membership.bank_sampah_id, other_bank.pk)
+        self.assertEqual(Nasabah.objects.filter(user=real_user).count(), 1)
+        self.assertFalse(User.objects.filter(pk=DUAL_ROLE_USER_ID).exists())
+        self.assertFalse(User.objects.filter(email=TWO_BANK_EMAIL).exists())
+        with self.assertRaises(AuthServiceError):
+            AuthService.login_with_password(DUAL_ROLE_EMAIL, FIXTURE_PASSWORD)
+
+    def test_a_fixture_row_moved_to_another_address_is_reported(self) -> None:
+        """The reserved key alone does not license a rewrite.
+
+        If the address on the fixture row was changed to somebody else's, the
+        row is no longer only a fixture. Repairing it would move that address
+        onto the shared reviewer password, so refuse instead.
+        """
+        User.objects.create_user(
+            id=DUAL_ROLE_USER_ID,
+            email="bukan.fixture@example.com",
+            nama="Sudah Dipindah",
+            role=User.Role.PENGELOLA,
+            roles=[User.Role.PENGELOLA],
+            password="PasswordLain-74!",
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
+        self.assertFalse(User.objects.filter(email=DUAL_ROLE_EMAIL).exists())
 
     def test_an_orphaned_membership_is_adopted_and_reactivated(self) -> None:
         """The membership repair path, the counterpart of the user one.

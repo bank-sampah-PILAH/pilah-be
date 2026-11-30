@@ -43,6 +43,15 @@ Nothing outside the repository is required, so there is no half-seeded state to
 guard against. A data conflict still raises, because that means something real
 is wrong with the environment, and a real account is never rewritten into a
 fixture.
+
+That last rule needs an owner, not a resemblance. Each fixture user is pinned
+to a reserved primary key, the way the banks and memberships below already are,
+and only a row holding one of those keys is ever repaired. Matching the address
+is not enough: this command runs after every staging deploy and rewrites the
+password it finds to the shared reviewer one, so treating a stranger's account
+as a fixture would hand that account and whatever it is a member of to anyone
+holding that password. An existing account at a fixture address is therefore
+refused rather than adopted.
 """
 
 from argparse import ArgumentParser
@@ -82,6 +91,12 @@ DUAL_ROLE_BANK_NAME = "Bank Sampah PILAH Dua Role"
 TWO_BANK_MANAGED_BANK_ID = UUID("00000000-0000-4000-8000-000000000496")
 TWO_BANK_MANAGED_BANK_NAME = "Bank Sampah PILAH Dua Bank"
 
+# The fixture users' own reserved keys. A real account gets a random ``uuid4``
+# from the model default, so a row holding one of these can only have come from
+# an earlier run of this command. That is what makes repair safe.
+DUAL_ROLE_USER_ID = UUID("00000000-0000-4000-8000-000000000497")
+TWO_BANK_USER_ID = UUID("00000000-0000-4000-8000-000000000498")
+
 DUAL_ROLE_MEMBERSHIP_ID = UUID("00000000-0000-4000-8000-000000000493")
 DUAL_ROLE_MEMBERSHIP_NUMBER = "NAS-DUALROLE"
 
@@ -110,6 +125,7 @@ class Command(BaseCommand):
             )
 
             dual_role = self._ensure_user(
+                user_id=DUAL_ROLE_USER_ID,
                 email=DUAL_ROLE_EMAIL,
                 name=DUAL_ROLE_NAME,
                 role=User.Role.PENGELOLA,
@@ -132,6 +148,7 @@ class Command(BaseCommand):
             )
 
             two_bank = self._ensure_user(
+                user_id=TWO_BANK_USER_ID,
                 email=TWO_BANK_EMAIL,
                 name=TWO_BANK_NAME,
                 role=User.Role.NASABAH,
@@ -220,6 +237,7 @@ class Command(BaseCommand):
     @staticmethod
     def _ensure_user(
         *,
+        user_id: UUID,
         email: str,
         name: str,
         role: str,
@@ -230,13 +248,17 @@ class Command(BaseCommand):
         alamat: str,
         password: str,
     ) -> User:
-        matches = list(
-            User.objects.select_for_update().filter(email__iexact=email).order_by("pk")[:2]
-        )
-        if len(matches) > 1:
+        # Ownership before anything else. Any row at this address that is not
+        # the reserved one belongs to somebody else, whatever it looks like:
+        # ``email`` is unique only case-sensitively, so this also catches the
+        # second row that an address differing in case can leave behind.
+        if User.objects.filter(email__iexact=email).exclude(pk=user_id).exists():
             raise CommandError(IDENTITY_CONFLICT)
-        if not matches:
+
+        user = User.objects.select_for_update().filter(pk=user_id).first()
+        if user is None:
             return User.objects.create_user(
+                id=user_id,
                 email=email,
                 nama=name,
                 role=role,
@@ -250,13 +272,14 @@ class Command(BaseCommand):
                 alamat=alamat,
             )
 
-        user = matches[0]
-        # A real account must never be rewritten into a fixture. Google sign-in,
-        # staff or superuser flags, or a bank other than the fixture's all mean
-        # this email belongs to somebody else.
+        # The key proves an earlier run created this row, but not that it is
+        # still only a fixture. A moved address, a Google subject, admin rights,
+        # a deactivation or a bank other than the fixture's all mean something
+        # outside this command has claimed it, so leave it alone and say so.
         expected_bank_id = bank.pk if bank is not None else None
         if (
-            user.google_id is not None
+            user.email.lower() != email
+            or user.google_id is not None
             or user.is_staff
             or user.is_superuser
             or not user.is_active
