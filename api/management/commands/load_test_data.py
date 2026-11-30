@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import stat
 from argparse import ArgumentParser
 from datetime import timedelta
 from decimal import Decimal
@@ -48,6 +49,7 @@ PRODUCTION_INSTANCE = f"{PRODUCTION_PROJECT}:{PRODUCTION_REGION}:pilah-postgres"
 PRODUCTION_DATABASE = "pilah"
 PRODUCTION_DB_USER = "pilah"
 PRODUCTION_SOCKET_ROOT = "/tmp/pil530-cloud-sql"
+POSTGRESQL_ENGINE = "django.db.backends.postgresql"
 FIXTURE_PROFILES = {"full": (1000, 10000), "minimal": (21, 1029)}
 FIXTURE_ACCOUNT_COUNT = 30
 FIXTURE_STAFF_COUNT = 21
@@ -59,7 +61,8 @@ def fixture_id(run_id: str, kind: str, number: int = 0) -> UUID:
 
 
 def private_json(path: Path, data: dict[str, Any]) -> None:
-    # Refuse symlinks/existing files so a manifest cannot overwrite another file.
+    path = Command._private_manifest_path(path)
+    # O_EXCL refuses existing files and symlinks at the credential manifest path.
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
         json.dump(data, output, indent=2)
 
@@ -104,29 +107,48 @@ class Command(BaseCommand):
         if profile not in FIXTURE_PROFILES:
             raise CommandError("Unknown fixture profile")
         database = settings.DATABASES["default"]
+        if settings.PILAH_ENVIRONMENT == "production":
+            Command._validate_production_target(database, profile, options)
+        else:
+            if options["confirm"] != CONFIRMATION:
+                raise CommandError(f"Pass --confirm={CONFIRMATION}")
+            Command._validate_nonproduction_target(database)
+
+        if action == "seed":
+            Command._validate_seed_manifest(manifest_path)
+
+    @staticmethod
+    def _validate_production_target(
+        database: dict[str, Any], profile: str, options: dict[str, Any]
+    ) -> None:
+        if (
+            options["confirm"] != PRODUCTION_CONFIRMATION
+            or profile != "minimal"
+            or options.get("production_instance") != PRODUCTION_INSTANCE
+            or settings.DEBUG
+            or database.get("ENGINE") != POSTGRESQL_ENGINE
+            or database.get("NAME") != PRODUCTION_DATABASE
+            or database.get("USER") != PRODUCTION_DB_USER
+            or not Command._is_allowlisted_production_socket(database.get("HOST"))
+        ):
+            raise CommandError(
+                "Production fixture access requires the exact PIL-530 opt-in, "
+                "Cloud SQL instance, database, user, socket and minimal profile"
+            )
+
+    @staticmethod
+    def _is_allowlisted_production_socket(host: Any) -> bool:
+        socket_host = f"{PRODUCTION_SOCKET_ROOT}/{PRODUCTION_INSTANCE}"
+        return (
+            host == socket_host
+            and os.getenv("PILAH_LOAD_TEST_DB_HOST") == socket_host
+            and os.getenv("PILAH_LOAD_TEST_DB_INSTANCE") == PRODUCTION_INSTANCE
+        )
+
+    @staticmethod
+    def _validate_nonproduction_target(database: dict[str, Any]) -> None:
         engine = database.get("ENGINE")
         host = database.get("HOST", "")
-        production = settings.PILAH_ENVIRONMENT == "production"
-        if production:
-            socket_host = f"{PRODUCTION_SOCKET_ROOT}/{PRODUCTION_INSTANCE}"
-            if (
-                options["confirm"] != PRODUCTION_CONFIRMATION
-                or profile != "minimal"
-                or options.get("production_instance") != PRODUCTION_INSTANCE
-                or settings.DEBUG
-                or engine != "django.db.backends.postgresql"
-                or database.get("NAME") != PRODUCTION_DATABASE
-                or database.get("USER") != PRODUCTION_DB_USER
-                or host != socket_host
-                or os.getenv("PILAH_LOAD_TEST_DB_INSTANCE") != PRODUCTION_INSTANCE
-                or os.getenv("PILAH_LOAD_TEST_DB_HOST") != socket_host
-            ):
-                raise CommandError(
-                    "Production fixture access requires the exact PIL-530 opt-in, "
-                    "Cloud SQL instance, database, user, socket and minimal profile"
-                )
-        elif options["confirm"] != CONFIRMATION:
-            raise CommandError(f"Pass --confirm={CONFIRMATION}")
         staging_db_host = getattr(
             settings, "PILAH_STAGING_DB_HOST", os.getenv("PILAH_STAGING_DB_HOST", "")
         )
@@ -139,7 +161,7 @@ class Command(BaseCommand):
                     and host in ("", "localhost", "127.0.0.1", "::1")
                 )
                 or (
-                    engine == "django.db.backends.postgresql"
+                    engine == POSTGRESQL_ENGINE
                     and isinstance(host, str)
                     and host.lower() in ("localhost", "127.0.0.1", "::1", "db")
                 )
@@ -147,24 +169,39 @@ class Command(BaseCommand):
         )
         staging = (
             settings.PILAH_ENVIRONMENT == "staging"
-            and engine == "django.db.backends.postgresql"
+            and engine == POSTGRESQL_ENGINE
             and isinstance(host, str)
             and host.lower().endswith(".neon.tech")
             and isinstance(staging_db_host, str)
             and host.lower() == staging_db_host.lower()
         )
-        if not production and not (local or staging):
+        if not (local or staging):
             raise CommandError("Only a local database or staging's separate Neon DB is allowed")
-        if action == "seed" and (
+
+    @staticmethod
+    def _validate_seed_manifest(manifest_path: Path | None) -> None:
+        if (
             manifest_path is None or not manifest_path.is_absolute() or manifest_path.exists()
         ):
             raise CommandError("seed requires a new absolute --manifest path outside Git")
-        if (
-            action == "seed"
-            and manifest_path is not None
-            and any((parent / ".git").exists() for parent in manifest_path.resolve().parents)
-        ):
+        safe_path = Command._private_manifest_path(manifest_path)
+        if any((parent / ".git").exists() for parent in safe_path.parents):
             raise CommandError("seed manifest must be outside Git worktrees")
+
+    @staticmethod
+    def _private_manifest_path(path: Path) -> Path:
+        try:
+            parent = path.parent.resolve(strict=True)
+            parent_stat = parent.stat()
+        except (OSError, RuntimeError):
+            raise CommandError("seed manifest must be inside a private directory") from None
+        if (
+            not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_stat.st_uid != os.getuid()
+            or parent_stat.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            raise CommandError("seed manifest must be inside a private directory")
+        return parent / path.name
 
     def _run_action(
         self, run_id: str, action: str, manifest_path: Path | None, options: dict[str, Any]
