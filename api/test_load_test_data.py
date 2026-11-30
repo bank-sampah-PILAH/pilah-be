@@ -58,6 +58,10 @@ class LoadTestDataTests(TransactionTestCase):
         data: dict[str, Any] = json.loads(output.getvalue())
         return data
 
+    def test_unknown_profile_is_rejected_through_public_command(self) -> None:
+        with self.assertRaisesMessage(CommandError, "Unknown fixture profile"):
+            self.command("audit", profile="unknown")
+
     def test_production_and_invalid_targets_are_rejected_before_writes(self) -> None:
         for environment in ("production", "staging", "anything"):
             with (
