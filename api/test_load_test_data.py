@@ -298,6 +298,12 @@ class LoadTestDataTests(TransactionTestCase):
                 ),
             ):
                 Command._validate_request("prod-run", "audit", None, options)
+                invalid_socket_root = str(Path(socket_root) / "missing")
+                with (
+                    patch.dict("os.environ", {"PILAH_LOAD_TEST_SOCKET_ROOT": invalid_socket_root}),
+                    self.assertRaises(CommandError),
+                ):
+                    Command._validate_request("prod-run", "audit", None, options)
                 rejected = (
                     {**options, "confirm": CONFIRMATION},
                     {**options, "profile": "full"},
@@ -366,6 +372,15 @@ class LoadTestDataTests(TransactionTestCase):
                 self.command("seed", manifest=manifest, profile="minimal")
 
             self.assertFalse(manifest.exists())
+            self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_refuses_manifest_when_parent_directory_is_missing(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "missing" / "accounts.json"
+            with self.assertRaisesMessage(CommandError, "private directory"):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+            self.assertFalse(manifest.parent.exists())
             self.assertEqual(BankSampah.objects.count(), 0)
 
     def test_validation_rejects_invalid_run_ids_confirmation_and_seed_paths(self) -> None:

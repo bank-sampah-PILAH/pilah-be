@@ -2,9 +2,11 @@ import io
 import stat
 import unittest
 import urllib.error
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from subprocess import TimeoutExpired
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from tests.load import production
@@ -184,6 +186,48 @@ class ProductionDeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "did not open the allowlisted socket"):
                 enter_database_environment(deployment)
         self.assertEqual(proxy.poll.call_count, 40)
+
+    def test_cloud_sql_proxy_refuses_unavailable_or_shared_socket_directories(self) -> None:
+        deployment = production.validate_service(service_resource())
+        with (
+            patch(
+                "tests.load.production.tempfile.TemporaryDirectory",
+                side_effect=OSError("temp directory unavailable"),
+            ),
+            patch("tests.load.production.subprocess.Popen") as popen,
+            self.assertRaisesRegex(RuntimeError, "Could not create a private Cloud SQL socket directory"),
+        ):
+            enter_database_environment(deployment)
+        popen.assert_not_called()
+
+        missing_root = Path("/tmp/pil530-cloud-sql-missing")
+        with (
+            patch(
+                "tests.load.production.tempfile.TemporaryDirectory",
+                return_value=nullcontext(str(missing_root)),
+            ),
+            patch("tests.load.production.subprocess.Popen") as popen,
+            self.assertRaisesRegex(RuntimeError, "socket directory was not private"),
+        ):
+            enter_database_environment(deployment)
+        popen.assert_not_called()
+
+        with TemporaryDirectory(prefix="pil530-cloud-sql-") as root:
+            socket_root = Path(root)
+            socket_root.chmod(0o777)
+            try:
+                with (
+                    patch(
+                        "tests.load.production.tempfile.TemporaryDirectory",
+                        return_value=nullcontext(root),
+                    ),
+                    patch("tests.load.production.subprocess.Popen") as popen,
+                    self.assertRaisesRegex(RuntimeError, "socket directory was not private"),
+                ):
+                    enter_database_environment(deployment)
+                popen.assert_not_called()
+            finally:
+                socket_root.chmod(0o700)
 
 class ProductionMetricsTests(unittest.TestCase):
     def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:
