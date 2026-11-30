@@ -13,11 +13,18 @@ from uuid import uuid4
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection as db_connection
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from api.management.commands.load_test_data import CONFIRMATION, Command, fixture_id
+from api.management.commands.load_test_data import (
+    CONFIRMATION,
+    PRODUCTION_CONFIRMATION,
+    PRODUCTION_INSTANCE,
+    Command,
+    fixture_id,
+)
 from api.models import (
     BankSampah,
     DetailTransaksi,
@@ -50,6 +57,10 @@ class LoadTestDataTests(TransactionTestCase):
         data: dict[str, Any] = json.loads(output.getvalue())
         return data
 
+    def test_unknown_profile_is_rejected_through_public_command(self) -> None:
+        with self.assertRaisesMessage(CommandError, "Unknown fixture profile"):
+            self.command("audit", profile="unknown")
+
     def test_production_and_invalid_targets_are_rejected_before_writes(self) -> None:
         for environment in ("production", "staging", "anything"):
             with (
@@ -64,6 +75,176 @@ class LoadTestDataTests(TransactionTestCase):
         with self.assertRaises(CommandError):
             self.command("seed")
         self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_and_cleanup_support_database_schema_at_migration_0041(self) -> None:
+        run_id = "legacy-pil-530"
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            executor = MigrationExecutor(db_connection)
+            latest = executor.loader.graph.leaf_nodes()
+            executor.migrate([("api", "0041_pengurus_dikeluarkan")])
+            try:
+                output = StringIO()
+                call_command(
+                    "load_test_data",
+                    "seed",
+                    run_id=run_id,
+                    confirm=CONFIRMATION,
+                    manifest=manifest,
+                    profile="minimal",
+                    stdout=output,
+                )
+                self.assertEqual(json.loads(output.getvalue())["run_id"], run_id)
+                manifest_data = json.loads(manifest.read_text())
+                self.assertEqual(len(manifest_data["accounts"]), 30)
+
+                legacy_executor = MigrationExecutor(db_connection)
+                legacy_apps = legacy_executor.loader.project_state(
+                    nodes=list(legacy_executor.loader.applied_migrations)
+                ).apps
+                LegacyUser = legacy_apps.get_model("api", "User")
+                self.assertNotIn(
+                    "roles",
+                    {field.name for field in LegacyUser._meta.local_concrete_fields},
+                )
+                self.assertEqual(
+                    LegacyUser.objects.filter(
+                        pk__in=[account["id"] for account in manifest_data["accounts"]]
+                    ).count(),
+                    30,
+                )
+
+                cleanup_output = StringIO()
+                call_command(
+                    "load_test_data",
+                    "cleanup",
+                    run_id=run_id,
+                    confirm=CONFIRMATION,
+                    manifest=manifest,
+                    profile="minimal",
+                    stdout=cleanup_output,
+                )
+                self.assertTrue(json.loads(cleanup_output.getvalue())["cleaned"])
+            finally:
+                MigrationExecutor(db_connection).migrate(latest)
+
+    def test_seed_supports_applied_user_schema_with_roles_field(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            schema_fields = [
+                SimpleNamespace(name=field.name, column=field.column)
+                for field in User._meta.local_concrete_fields
+            ]
+            schema_fields.append(SimpleNamespace(name="roles", column="roles"))
+
+            class MigratedUser:
+                _meta = SimpleNamespace(
+                    db_table=User._meta.db_table,
+                    local_concrete_fields=schema_fields,
+                )
+
+                def __init__(self, **data: Any) -> None:
+                    self.__dict__.update(data)
+
+            loader = MagicMock(applied_migrations={("api", "0042_user_roles")})
+            loader.project_state.return_value.apps.get_model.return_value = MigratedUser
+            queryset = MagicMock()
+            queryset.bulk_create.side_effect = RuntimeError("stop after user bulk-create")
+            columns = [SimpleNamespace(name=field.column) for field in schema_fields]
+
+            with (
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader",
+                    return_value=loader,
+                ),
+                patch(
+                    "api.management.commands.load_test_data.connection.introspection.get_table_description",
+                    return_value=columns,
+                ),
+                patch("api.management.commands.load_test_data.QuerySet", return_value=queryset),
+                self.assertRaisesMessage(RuntimeError, "stop after user bulk-create"),
+            ):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+            users = queryset.bulk_create.call_args.args[0]
+            self.assertEqual(queryset.bulk_create.call_args.kwargs["batch_size"], 500)
+            self.assertEqual(len(users), 30)
+            self.assertEqual(users[0].roles, [User.Role.PENGELOLA])
+            self.assertEqual(users[-1].roles, [User.Role.NASABAH])
+            self.assertFalse(manifest.exists())
+
+        self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_rejects_database_without_applied_migrations(self) -> None:
+        loader = MagicMock(applied_migrations=set())
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            with (
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader", return_value=loader
+                ),
+                self.assertRaisesMessage(
+                    CommandError, "Database has no applied migrations; refusing fixture"
+                ),
+            ):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+        self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_rejects_applied_migrations_without_user_model(self) -> None:
+        loader = MagicMock(applied_migrations={("api", "0041_pengurus_dikeluarkan")})
+        loader.project_state.side_effect = LookupError("missing model")
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            with (
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader", return_value=loader
+                ),
+                self.assertRaisesMessage(
+                    CommandError, "Applied migrations do not define the user model"
+                ),
+            ):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+        self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_refuses_user_table_that_disagrees_with_applied_schema(self) -> None:
+        run_id = uuid4().hex
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            loader = MagicMock(applied_migrations={("api", "0041_pengurus_dikeluarkan")})
+            schema_user = SimpleNamespace(
+                _meta=SimpleNamespace(
+                    db_table="api_user",
+                    local_concrete_fields=[SimpleNamespace(column="expected_column")],
+                )
+            )
+            loader.project_state.return_value.apps.get_model.return_value = schema_user
+            with (
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader", return_value=loader
+                ),
+                patch(
+                    "api.management.commands.load_test_data.connection.introspection.get_table_description",
+                    return_value=[SimpleNamespace(name="unexpected_column")],
+                ),
+                self.assertRaisesMessage(
+                    CommandError,
+                    "User table does not match its applied migration state; refusing fixture",
+                ),
+            ):
+                call_command(
+                    "load_test_data",
+                    "seed",
+                    run_id=run_id,
+                    confirm=CONFIRMATION,
+                    manifest=manifest,
+                    profile="minimal",
+                    stdout=StringIO(),
+                )
+
+        self.assertEqual(BankSampah.objects.count(), 0)
+        self.assertFalse(manifest.exists())
 
     def test_database_target_validation_allows_only_local_targets_or_staging_neon(self) -> None:
         base = {
@@ -83,6 +264,7 @@ class LoadTestDataTests(TransactionTestCase):
                 override_settings(DATABASES={"default": {**base, "ENGINE": engine, "HOST": host}}),
             ):
                 Command._validate_request("run", "audit", None, {"confirm": CONFIRMATION})
+
         for engine, host, environment, debug in (
             ("django.db.backends.postgresql", "remote.example.com", "local", True),
             ("django.db.backends.postgresql", "10.0.0.1", "local", True),
@@ -132,6 +314,70 @@ class LoadTestDataTests(TransactionTestCase):
         ):
             Command._validate_request("run", "audit", None, {"confirm": CONFIRMATION})
 
+    def test_production_fixture_requires_exact_opt_in_and_cloud_sql_target(self) -> None:
+        with TemporaryDirectory(prefix="pil530-cloud-sql-") as socket_root:
+            socket_host = f"{socket_root}/{PRODUCTION_INSTANCE}"
+            database = {
+                "ENGINE": "django.db.backends.postgresql",
+                "NAME": "pilah",
+                "USER": "pilah",
+                "HOST": socket_host,
+                "PORT": "5432",
+            }
+            options = {
+                "confirm": PRODUCTION_CONFIRMATION,
+                "profile": "minimal",
+                "production_instance": PRODUCTION_INSTANCE,
+            }
+            with (
+                override_settings(
+                    DEBUG=False,
+                    PILAH_ENVIRONMENT="production",
+                    DATABASES={"default": database},
+                ),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "PILAH_LOAD_TEST_DB_INSTANCE": PRODUCTION_INSTANCE,
+                        "PILAH_LOAD_TEST_DB_HOST": socket_host,
+                        "PILAH_LOAD_TEST_SOCKET_ROOT": socket_root,
+                    },
+                ),
+            ):
+                Command._validate_request("prod-run", "audit", None, options)
+                invalid_socket_root = str(Path(socket_root) / "missing")
+                with (
+                    patch.dict("os.environ", {"PILAH_LOAD_TEST_SOCKET_ROOT": invalid_socket_root}),
+                    self.assertRaises(CommandError),
+                ):
+                    Command._validate_request("prod-run", "audit", None, options)
+                rejected = (
+                    {**options, "confirm": CONFIRMATION},
+                    {**options, "profile": "full"},
+                    {**options, "production_instance": "wrong-project:region:db"},
+                )
+                for invalid_options in rejected:
+                    with self.subTest(options=invalid_options), self.assertRaises(CommandError):
+                        Command._validate_request("prod-run", "audit", None, invalid_options)
+
+            with (
+                override_settings(
+                    DEBUG=False,
+                    PILAH_ENVIRONMENT="production",
+                    DATABASES={"default": {**database, "NAME": "other"}},
+                ),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "PILAH_LOAD_TEST_DB_INSTANCE": PRODUCTION_INSTANCE,
+                        "PILAH_LOAD_TEST_DB_HOST": socket_host,
+                        "PILAH_LOAD_TEST_SOCKET_ROOT": socket_root,
+                    },
+                ),
+                self.assertRaises(CommandError),
+            ):
+                Command._validate_request("prod-run", "audit", None, options)
+
     def test_staging_guard_reads_host_allowlist_from_environment_without_updated_settings(
         self,
     ) -> None:
@@ -160,6 +406,28 @@ class LoadTestDataTests(TransactionTestCase):
             with self.assertRaisesMessage(CommandError, "outside Git worktrees"):
                 self.command("seed", manifest=manifest)
             self.assertFalse(manifest.exists())
+            self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_refuses_manifest_in_group_or_world_writable_directory(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest_dir = Path(folder) / "shared"
+            manifest_dir.mkdir(mode=0o777)
+            manifest_dir.chmod(0o777)
+            manifest = manifest_dir / "accounts.json"
+
+            with self.assertRaisesMessage(CommandError, "private directory"):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+            self.assertFalse(manifest.exists())
+            self.assertEqual(BankSampah.objects.count(), 0)
+
+    def test_seed_refuses_manifest_when_parent_directory_is_missing(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "missing" / "accounts.json"
+            with self.assertRaisesMessage(CommandError, "private directory"):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+            self.assertFalse(manifest.parent.exists())
             self.assertEqual(BankSampah.objects.count(), 0)
 
     def test_validation_rejects_invalid_run_ids_confirmation_and_seed_paths(self) -> None:
@@ -281,6 +549,39 @@ class LoadTestDataTests(TransactionTestCase):
             self.assertEqual(HargaSampah.objects.filter(bank_sampah=archived_bank).count(), 1)
             self.assertFalse(User.objects.exists())
             self.assertFalse(Transaksi.objects.exists())
+
+    def test_minimal_profile_keeps_load_users_and_reserved_write_journeys(self) -> None:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "accounts.json"
+            seeded = self.command("seed", manifest=path, profile="minimal")
+            manifest = json.loads(path.read_text())
+
+            self.assertEqual((seeded["customers"], seeded["history"]), (21, 1029))
+            self.assertEqual((len(manifest["accounts"]), len(manifest["staff_ids"])), (30, 21))
+            self.assertEqual(len(manifest["recipient_ids"]), 21)
+            self.assertEqual(
+                (len(manifest["edit_transaction_ids"]), len(manifest["void_transaction_ids"])),
+                (21, 21),
+            )
+            self.assertEqual(manifest["fixture_profile"], "minimal")
+            self.assertEqual(Transaksi.objects.count(), 1029)
+            phones = list(Nasabah.objects.values_list("no_hp", flat=True))
+            self.assertEqual(len(set(phones)), 21)
+            self.assertTrue(all(value.startswith("LOAD-") for value in phones))
+            self.assertEqual(Saldo.objects.filter(total_saldo=122500).count(), 21)
+
+            self.assertEqual(self.command("audit", profile="minimal")["integrity_errors"], 0)
+            reset = self.command("reset", profile="minimal")
+            self.assertEqual((reset["customers"], reset["history"]), (21, 1029))
+
+            bank = BankSampah.objects.get(pk=fixture_id("test-pil-393", "bank"))
+            bank.invite_token = "stale-load-invite"
+            bank.save(update_fields=["invite_token"])
+            self.command("reset", profile="minimal")
+            bank.refresh_from_db()
+            self.assertEqual(bank.invite_token, "")
+
+            self.command("cleanup", profile="minimal")
 
     def test_pil529_synthetic_journeys_are_scoped_and_resettable(self) -> None:
         with TemporaryDirectory() as folder:
