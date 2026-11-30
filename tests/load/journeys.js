@@ -108,13 +108,14 @@ if (users === 1) {
     : ['login', 'auth_me', 'jadwal', 'nasabah_home', 'nasabah_balance', 'nasabah_history', 'jadwal_calendar', ...customerActions];
 }
 for (const action of [...expectedActions, ...(selected.some(a => a.role === 'pengelola') ? ['setoran'] : []), ...(burst ? ['recipient_balance', 'idempotency_replay'] : [])]) {
-  const limit = ['period_report', 'excel_export', 'pdf_export'].includes(action)
-    ? 5000
-    : ['setoran', 'setoran_edit', 'setoran_void', 'idempotency_replay',
-      'pencairan_single_draft', 'pencairan_batch_draft', 'pencairan_confirm',
-      'team_invite', 'team_transfer', 'team_remove', 'team_rejoin'].includes(action)
-      ? 2000
-      : 1000;
+  let limit = 1000;
+  if (['period_report', 'excel_export', 'pdf_export'].includes(action)) {
+    limit = 5000;
+  } else if (['setoran', 'setoran_edit', 'setoran_void', 'idempotency_replay',
+    'pencairan_single_draft', 'pencairan_batch_draft', 'pencairan_confirm',
+    'team_invite', 'team_transfer', 'team_remove', 'team_rejoin'].includes(action)) {
+    limit = 2000;
+  }
   // Burst cases intentionally exercise only saves, balance checks and Nasabah reads.
   if (burst && !['setoran', 'auth_me', 'nasabah_home', 'nasabah_balance', 'nasabah_history', 'jadwal', 'jadwal_calendar', 'recipient_balance', 'idempotency_replay'].includes(action)) continue;
   thresholds[`action_latency{action:${action},phase:steady}`] = [`p(95)<${limit}`];

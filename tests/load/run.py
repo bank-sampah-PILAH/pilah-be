@@ -154,6 +154,7 @@ def fixture(
         action = FIXTURE_ACTIONS[action]
     except KeyError:
         raise ValueError("Unsupported fixture action") from None
+
     production = getattr(args, "production", False)
     deployment: ProductionDeployment | None = getattr(args, "_production_deployment", None)
     if production:
@@ -162,14 +163,42 @@ def fixture(
         base_url = deployment.api_base
     else:
         base_url = target_url(args.base_url)
+
     if action == "seed" and base_url == STAGING:
         raise ValueError("Fixture seeding through Fly staging is not supported by this runner")
     if base_url == STAGING:
-        with urllib.request.urlopen(
-            STAGING.removesuffix("/api/v1") + "/healthz", timeout=45
-        ) as health:
-            if health.status != 200:
-                raise RuntimeError("Staging health check failed before fixture access")
+        _check_staging_health()
+
+    command = _fixture_command(
+        args,
+        action,
+        run_id,
+        production,
+        expected,
+        expected_drafts,
+        expected_payouts,
+    )
+    result = _execute_fixture_command(command, base_url, production, deployment)
+    if result.returncode:
+        _raise_fixture_failure(result, production, action)
+    return _parse_fixture_result(result.stdout, run_id, action)
+
+
+def _check_staging_health() -> None:
+    with urllib.request.urlopen(STAGING.removesuffix("/api/v1") + "/healthz", timeout=45) as health:
+        if health.status != 200:
+            raise RuntimeError("Staging health check failed before fixture access")
+
+
+def _fixture_command(
+    args: argparse.Namespace,
+    action: str,
+    run_id: str,
+    production: bool,
+    expected: int | None,
+    expected_drafts: int | None,
+    expected_payouts: int | None,
+) -> list[str]:
     command = [
         "python",
         "manage.py",
@@ -192,38 +221,52 @@ def fixture(
         command += ["--expected-drafts", str(expected_drafts)]
     if expected_payouts is not None:
         command += ["--expected-payouts", str(expected_payouts)]
+    return command
+
+
+def _staging_fixture_command(command: list[str]) -> list[str]:
+    source = (
+        "import os,sys; sys.path.insert(0, '/app'); "
+        "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings'); "
+        "import django; django.setup()\n"
+        + Path(__file__)
+        .resolve()
+        .parents[2]
+        .joinpath("api/management/commands/load_test_data.py")
+        .read_text()
+        + "\nCommand().run_from_argv(sys.argv)\n"
+    )
+    return [
+        "flyctl",
+        "ssh",
+        "console",
+        "--app",
+        APP,
+        "-C",
+        shlex.join(["python", "-c", source, *command[2:]]),
+    ]
+
+
+def _execute_fixture_command(
+    command: list[str],
+    base_url: str,
+    production: bool,
+    deployment: ProductionDeployment | None,
+) -> subprocess.CompletedProcess[str]:
     if base_url == STAGING:
-        source = (
-            "import os,sys; sys.path.insert(0, '/app'); "
-            "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings'); "
-            "import django; django.setup()\n"
-            + Path(__file__)
-            .resolve()
-            .parents[2]
-            .joinpath("api/management/commands/load_test_data.py")
-            .read_text()
-            + "\nCommand().run_from_argv(sys.argv)\n"
-        )
-        command = [
-            "flyctl",
-            "ssh",
-            "console",
-            "--app",
-            APP,
-            "-C",
-            shlex.join(["python", "-c", source, *command[2:]]),
-        ]
-        result = subprocess.run(
-            command,
+        return subprocess.run(
+            _staging_fixture_command(command),
             check=False,
             capture_output=True,
             text=True,
             timeout=180,
             shell=False,
         )
-    elif production:
+    if production:
+        if deployment is None:
+            raise RuntimeError("Production fixture access requires a completed preflight")
         with production_database_environment(deployment) as production_environment:
-            result = subprocess.run(
+            return subprocess.run(
                 command,
                 check=False,
                 capture_output=True,
@@ -232,26 +275,26 @@ def fixture(
                 shell=False,
                 env=production_environment,
             )
-    else:
-        command[0] = sys.executable
-        # CLI values are regex-restricted/allowlisted; execution uses a shell-free argv.
-        result = subprocess.run(  # NOSONAR(S8705)
-            command, check=False, capture_output=True, text=True, timeout=180, shell=False
-        )
-    if result.returncode:
-        message = (result.stderr or result.stdout).strip().splitlines()
-        if production:
-            raise RuntimeError(
-                f"Production fixture {action} failed; database diagnostics suppressed"
-            )
-        raise RuntimeError(
-            f"Fixture {action} failed: {message[-1] if message else 'no diagnostic'}"
-        )
+    command[0] = sys.executable
+    # CLI values are regex-restricted/allowlisted; execution uses a shell-free argv.
+    return subprocess.run(  # NOSONAR(S8705)
+        command, check=False, capture_output=True, text=True, timeout=180, shell=False
+    )
+
+
+def _raise_fixture_failure(
+    result: subprocess.CompletedProcess[str], production: bool, action: str
+) -> None:
+    message = (result.stderr or result.stdout).strip().splitlines()
+    if production:
+        raise RuntimeError(f"Production fixture {action} failed; database diagnostics suppressed")
+    raise RuntimeError(f"Fixture {action} failed: {message[-1] if message else 'no diagnostic'}")
+
+
+def _parse_fixture_result(stdout: str, run_id: str, action: str) -> dict[str, Any]:
     # Fly's connection banner can precede JSON; accept only expected audit fields.
     try:
-        data = json.loads(
-            next(line for line in reversed(result.stdout.splitlines()) if line.startswith("{"))
-        )
+        data = json.loads(next(line for line in reversed(stdout.splitlines()) if line.startswith("{")))
     except (StopIteration, json.JSONDecodeError):
         raise RuntimeError(f"Fixture {action} returned no valid audit result") from None
     return sanitize_fixture_result(data, run_id, action)
@@ -493,33 +536,53 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         validate_run_id(args.run_id)
     except ValueError as error:
         parser.error(str(error))
+
     if args.production:
-        if args.confirm_production != PRODUCTION_CONFIRMATION:
-            parser.error(f"Production requires --confirm-production={PRODUCTION_CONFIRMATION}")
-        if args.profile != "minimal":
-            parser.error("Production tests require --profile=minimal")
+        _validate_production_args(parser, args)
     else:
-        if args.confirm_production:
-            parser.error("--confirm-production requires --production")
-        try:
-            args.base_url = target_url(args.base_url or STAGING)
-        except ValueError as error:
-            parser.error(str(error))
+        _validate_staging_args(parser, args)
+
+    _validate_manifest_args(parser, args)
+    _validate_probe_args(parser, args)
+
+
+def _validate_production_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    if args.confirm_production != PRODUCTION_CONFIRMATION:
+        parser.error(f"Production requires --confirm-production={PRODUCTION_CONFIRMATION}")
+    if args.profile != "minimal":
+        parser.error("Production tests require --profile=minimal")
+
+
+def _validate_staging_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.confirm_production:
+        parser.error("--confirm-production requires --production")
+    try:
+        args.base_url = target_url(args.base_url or STAGING)
+    except ValueError as error:
+        parser.error(str(error))
+
+
+def _validate_manifest_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.action == "seed":
         if args.accounts.exists():
             parser.error("seed requires a new accounts manifest path")
         if not args.accounts.is_absolute():
             parser.error("seed requires an absolute accounts manifest path")
-    else:
-        manifest: dict[str, Any] = {}
-        try:
-            manifest = json.loads(args.accounts.read_text())
-        except (OSError, json.JSONDecodeError):
-            parser.error("accounts manifest could not be read")
-        if args.run_id != manifest.get("run_id"):
-            parser.error("run-id must match the account manifest")
-        if manifest.get("fixture_profile", "full") != args.profile:
-            parser.error("fixture profile must match the account manifest")
+        return
+
+    try:
+        manifest = json.loads(args.accounts.read_text())
+    except (OSError, json.JSONDecodeError):
+        parser.error("accounts manifest could not be read")
+    if args.run_id != manifest.get("run_id"):
+        parser.error("run-id must match the account manifest")
+    if manifest.get("fixture_profile", "full") != args.profile:
+        parser.error("fixture profile must match the account manifest")
+
+
+def _validate_probe_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.action == "probe" and (args.probe_role is None or args.users is None):
         parser.error("probe requires --users and --probe-role")
     if args.probe_writes < 0 or (args.probe_writes and args.action != "probe"):
