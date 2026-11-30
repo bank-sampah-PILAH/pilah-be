@@ -17,7 +17,7 @@ from api.management.commands.seed_staging_review_account import (
     REVIEW_OWN_BANK_NAME,
 )
 from api.models import BankSampah, Nasabah, User
-from apps.authentication.services import AuthService
+from apps.authentication.services import AuthService, AuthServiceError
 
 FIXTURE_PASSWORD = "DualRoleLogin-Test-74!"
 FIXTURE_EMAILS = (DUAL_ROLE_EMAIL, TWO_BANK_EMAIL)
@@ -26,7 +26,6 @@ FIXTURE_EMAILS = (DUAL_ROLE_EMAIL, TWO_BANK_EMAIL)
 @override_settings(
     DEBUG=False,
     PILAH_ENVIRONMENT="staging",
-    PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=FIXTURE_EMAILS,
     PILAH_REVIEW_ACCOUNT_PASSWORD=FIXTURE_PASSWORD,
 )
 class SeedStagingDualRoleAccountTests(TestCase):
@@ -126,12 +125,33 @@ class SeedStagingDualRoleAccountTests(TestCase):
         self.assertEqual(set(Nasabah.objects.values_list("pk", flat=True)), before["memberships"])
         self.assertEqual(Nasabah.objects.filter(user__email=TWO_BANK_EMAIL).count(), 2)
 
-    def test_a_missing_exemption_entry_skips_instead_of_failing_the_deploy(self) -> None:
-        with override_settings(PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=(DUAL_ROLE_EMAIL,)):
-            self._seed()
+    def test_both_fixtures_can_actually_log_in(self) -> None:
+        """The whole point: a QA account nobody can sign in to is useless.
 
-        self.assertFalse(User.objects.filter(email__in=FIXTURE_EMAILS).exists())
-        self.assertFalse(BankSampah.objects.filter(pk=DUAL_ROLE_BANK_ID).exists())
+        Verification is satisfied on the row rather than by an entry in
+        ``PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS``, so these log in with no
+        environment configured. The override below proves exactly that: the
+        allowlist is empty and login still succeeds.
+        """
+        self._seed()
+
+        with override_settings(PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=()):
+            for email, expected_role in (
+                (DUAL_ROLE_EMAIL, User.Role.PENGELOLA),
+                (TWO_BANK_EMAIL, User.Role.NASABAH),
+            ):
+                with self.subTest(email=email):
+                    session = AuthService.login_with_password(email, FIXTURE_PASSWORD)
+                    self.assertEqual(session["user"]["role"], expected_role)
+                    self.assertEqual(sorted(session["user"]["roles"]), ["nasabah", "pengelola"])
+                    self.assertTrue(session["access_token"])
+                    self.assertTrue(session["refresh_token"])
+
+    def test_a_wrong_password_is_still_refused(self) -> None:
+        self._seed()
+
+        with self.assertRaises(AuthServiceError):
+            AuthService.login_with_password(DUAL_ROLE_EMAIL, "not-the-password")
 
     def test_a_missing_review_bank_is_reported_rather_than_rebuilt(self) -> None:
         BankSampah.objects.filter(pk=REVIEW_OWN_BANK_ID).delete()

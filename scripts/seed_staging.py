@@ -30,8 +30,9 @@ def seed_staging() -> None:
         "--confirm=SEED-PILAH-STAGING-REVIEW-ACCOUNT",
     ]
     # PIL-492's QA accounts. Last, because the dual-role fixture joins the bank
-    # the review command creates. It skips itself rather than failing when its
-    # emails are not exemption-listed, so it cannot break a deploy.
+    # the review command creates. Unlike that one it needs no Fly secret: it
+    # marks its own rows email_verified rather than relying on the exemption
+    # allowlist, so there is nothing to configure before a deploy seeds it.
     dual_role_command = [
         "python",
         "/app/manage.py",

@@ -29,10 +29,20 @@ inherit, and could not tell a correct refusal apart from a fallback that quietly
 reached for the managed bank. Here a leak would surface a bank name, so the null
 means what it says.
 
-Deliberately skipped rather than fatal: a QA fixture must never be the reason a
-staging deploy fails, so a missing email-exemption entry logs what to configure
-and exits cleanly. A *data* conflict still raises, because that means something
-real is wrong with the environment.
+Both fixtures are marked ``email_verified`` rather than being added to
+``PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS``. ``AuthService.login_with_password``
+passes an account whose row is verified *or* whose address is exempt, so the
+two seeds that came before this one take the allowlist route and need a Fly
+secret updated before they work. Writing the flag on the row keeps this command
+self-contained, which matters for a fixture nobody should have to configure an
+environment to get, and it is also the narrower of the two: it marks these two
+synthetic rows, where an exemption would waive verification for the address
+however the account came to exist.
+
+Nothing outside the repository is required, so there is no half-seeded state to
+guard against. A data conflict still raises, because that means something real
+is wrong with the environment, and a real account is never rewritten into a
+fixture.
 """
 
 from argparse import ArgumentParser
@@ -49,7 +59,6 @@ from api.management.commands.seed_staging_review_account import (
     REVIEW_OWN_BANK_NAME,
 )
 from api.models import BankSampah, Nasabah, User
-from shared_kernel.permissions import email_verification_exempt_allowlist
 
 CONFIRMATION = "SEED-PILAH-STAGING-DUAL-ROLE-ACCOUNT"
 
@@ -62,8 +71,6 @@ TWO_BANK_EMAIL = "pilah.duabank@pilah.com"
 TWO_BANK_NAME = "Demo Dua Bank PILAH"
 TWO_BANK_PHONE = "+6285550000494"
 TWO_BANK_ADDRESS = "Alamat demo untuk akun dua bank PILAH"
-
-FIXTURE_EMAILS = (DUAL_ROLE_EMAIL, TWO_BANK_EMAIL)
 
 # The dual-role account's own bank. It is Pengurus Utama here, so this has to be
 # a bank of its own: the reviewers' bank already has one primary pengelola and
@@ -93,18 +100,6 @@ class Command(BaseCommand):
 
     def handle(self, *args: object, **options: object) -> None:
         self._validate_runtime(str(options["confirm"]))
-
-        exempt = email_verification_exempt_allowlist()
-        missing = [email for email in FIXTURE_EMAILS if email not in exempt]
-        if missing:
-            self.stdout.write(
-                self.style.WARNING(
-                    "Skipped the PIL-492 dual-role fixtures: add "
-                    f"{', '.join(missing)} to PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS "
-                    "on Fly staging and redeploy to seed them."
-                )
-            )
-            return
 
         password = settings.PILAH_REVIEW_ACCOUNT_PASSWORD
         with transaction.atomic():
@@ -247,6 +242,7 @@ class Command(BaseCommand):
                 role=role,
                 roles=list(roles),
                 is_profile_complete=True,
+                email_verified=True,
                 password=password,
                 bank_sampah=bank,
                 is_primary_pengelola=is_primary,
@@ -291,6 +287,9 @@ class Command(BaseCommand):
         if not user.is_profile_complete:
             user.is_profile_complete = True
             fields.append("is_profile_complete")
+        if not user.email_verified:
+            user.email_verified = True
+            fields.append("email_verified")
         if not user.no_hp:
             user.no_hp = no_hp
             fields.append("no_hp")
