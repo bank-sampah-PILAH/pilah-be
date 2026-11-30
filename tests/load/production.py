@@ -323,7 +323,6 @@ def production_database_environment(deployment: ProductionDeployment) -> Iterato
                     "LC_ALL",
                     "LD_LIBRARY_PATH",
                     "VIRTUAL_ENV",
-                    "PYTHONPATH",
                 )
                 if key in os.environ
             }
@@ -344,6 +343,7 @@ def production_database_environment(deployment: ProductionDeployment) -> Iterato
                     "PILAH_LOAD_TEST_DB_HOST": socket_host,
                     "PILAH_LOAD_TEST_SOCKET_ROOT": str(socket_root),
                     "GS_BUCKET_NAME": "",
+                    "PYTHON_DOTENV_DISABLED": "1",
                 }
             )
             yield environment
