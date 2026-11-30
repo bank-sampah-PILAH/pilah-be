@@ -353,6 +353,19 @@ class LoadTestDataTests(TransactionTestCase):
             self.assertFalse(manifest.exists())
             self.assertEqual(BankSampah.objects.count(), 0)
 
+    def test_seed_refuses_manifest_in_group_or_world_writable_directory(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest_dir = Path(folder) / "shared"
+            manifest_dir.mkdir(mode=0o777)
+            manifest_dir.chmod(0o777)
+            manifest = manifest_dir / "accounts.json"
+
+            with self.assertRaisesMessage(CommandError, "private directory"):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+            self.assertFalse(manifest.exists())
+            self.assertEqual(BankSampah.objects.count(), 0)
+
     def test_validation_rejects_invalid_run_ids_confirmation_and_seed_paths(self) -> None:
         with TemporaryDirectory() as folder:
             existing = Path(folder) / "existing.json"
