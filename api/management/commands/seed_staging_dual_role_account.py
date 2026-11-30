@@ -1,0 +1,354 @@
+"""Staging fixtures for PIL-492's multi-role acceptance criteria.
+
+PIL-492 asks for the one-role and two-role scenarios to be verified *on
+staging*, and the absorbed PIL-495 asks for each scenario's result to be
+recorded. Neither was runnable before: ``seed_testing_data`` creates only
+single-role accounts and gives them no password at all (they sign in with
+Google), and ``seed_staging_review_account`` creates password accounts that are
+single-role and share one bank sampah. So the case CPBI-02 is about, one
+account holding two roles across two organisations, could not be exercised by
+hand.
+
+Two fixtures are seeded here, each with one job.
+
+``pilah.dualrole@pilah.com`` is the Pengurus Utama of its own bank sampah and
+an approved Nasabah of the reviewers' bank. Switching its role moves it between
+two different organisations, which is what the refusal criteria are about: in
+nasabah mode it must not reach the bank it manages, and in pengelola mode it
+must not see its own savings elsewhere.
+
+``pilah.duabank@pilah.com`` also manages a bank of its own, but holds approved
+memberships at *two* others. ``AuthService.session_bank_data`` deliberately
+answers with all three bank fields null for that account rather than guessing
+one, so this fixture is how the consequences of that null are inspected on a
+real screen.
+
+It manages a bank deliberately. An account with two memberships and no managed
+bank would answer null too, for the uninteresting reason that it has nothing to
+inherit, and could not tell a correct refusal apart from a fallback that quietly
+reached for the managed bank. Here a leak would surface a bank name, so the null
+means what it says.
+
+Deliberately skipped rather than fatal: a QA fixture must never be the reason a
+staging deploy fails, so a missing email-exemption entry logs what to configure
+and exits cleanly. A *data* conflict still raises, because that means something
+real is wrong with the environment.
+"""
+
+from argparse import ArgumentParser
+from uuid import UUID
+
+from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+
+from api.management.commands.seed_staging_review_account import (
+    REVIEW_OWN_BANK_ID,
+    REVIEW_OWN_BANK_NAME,
+)
+from api.models import BankSampah, Nasabah, User
+from shared_kernel.permissions import email_verification_exempt_allowlist
+
+CONFIRMATION = "SEED-PILAH-STAGING-DUAL-ROLE-ACCOUNT"
+
+DUAL_ROLE_EMAIL = "pilah.dualrole@pilah.com"
+DUAL_ROLE_NAME = "Demo Dua Role PILAH"
+DUAL_ROLE_PHONE = "+6285550000492"
+DUAL_ROLE_ADDRESS = "Alamat demo untuk akun dua role PILAH"
+
+TWO_BANK_EMAIL = "pilah.duabank@pilah.com"
+TWO_BANK_NAME = "Demo Dua Bank PILAH"
+TWO_BANK_PHONE = "+6285550000494"
+TWO_BANK_ADDRESS = "Alamat demo untuk akun dua bank PILAH"
+
+FIXTURE_EMAILS = (DUAL_ROLE_EMAIL, TWO_BANK_EMAIL)
+
+# The dual-role account's own bank. It is Pengurus Utama here, so this has to be
+# a bank of its own: the reviewers' bank already has one primary pengelola and
+# migration 0040 allows exactly one per bank.
+DUAL_ROLE_BANK_ID = UUID("00000000-0000-4000-8000-000000000492")
+DUAL_ROLE_BANK_NAME = "Bank Sampah PILAH Dua Role"
+
+# The two-bank account's own bank, for the same one-primary-per-bank reason.
+TWO_BANK_MANAGED_BANK_ID = UUID("00000000-0000-4000-8000-000000000496")
+TWO_BANK_MANAGED_BANK_NAME = "Bank Sampah PILAH Dua Bank"
+
+DUAL_ROLE_MEMBERSHIP_ID = UUID("00000000-0000-4000-8000-000000000493")
+DUAL_ROLE_MEMBERSHIP_NUMBER = "NAS-DUALROLE"
+
+TWO_BANK_REVIEW_MEMBERSHIP_ID = UUID("00000000-0000-4000-8000-000000000494")
+TWO_BANK_OWN_MEMBERSHIP_ID = UUID("00000000-0000-4000-8000-000000000495")
+TWO_BANK_MEMBERSHIP_NUMBER = "NAS-DUABANK"
+
+IDENTITY_CONFLICT = "Staging dual-role fixture identity conflicts with existing data"
+
+
+class Command(BaseCommand):
+    help = "Create the staging multi-role QA accounts for PIL-492."
+
+    def add_arguments(self, parser: ArgumentParser) -> None:
+        parser.add_argument("--confirm", required=True)
+
+    def handle(self, *args: object, **options: object) -> None:
+        self._validate_runtime(str(options["confirm"]))
+
+        exempt = email_verification_exempt_allowlist()
+        missing = [email for email in FIXTURE_EMAILS if email not in exempt]
+        if missing:
+            self.stdout.write(
+                self.style.WARNING(
+                    "Skipped the PIL-492 dual-role fixtures: add "
+                    f"{', '.join(missing)} to PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS "
+                    "on Fly staging and redeploy to seed them."
+                )
+            )
+            return
+
+        password = settings.PILAH_REVIEW_ACCOUNT_PASSWORD
+        with transaction.atomic():
+            review_bank = self._require_review_bank()
+            dual_role_bank = self._ensure_bank(DUAL_ROLE_BANK_ID, DUAL_ROLE_BANK_NAME)
+            two_bank_managed = self._ensure_bank(
+                TWO_BANK_MANAGED_BANK_ID, TWO_BANK_MANAGED_BANK_NAME
+            )
+
+            dual_role = self._ensure_user(
+                email=DUAL_ROLE_EMAIL,
+                name=DUAL_ROLE_NAME,
+                role=User.Role.PENGELOLA,
+                roles=[User.Role.PENGELOLA, User.Role.NASABAH],
+                bank=dual_role_bank,
+                is_primary=True,
+                no_hp=DUAL_ROLE_PHONE,
+                alamat=DUAL_ROLE_ADDRESS,
+                password=password,
+            )
+            self._ensure_membership(
+                membership_id=DUAL_ROLE_MEMBERSHIP_ID,
+                user=dual_role,
+                bank=review_bank,
+                nomor=DUAL_ROLE_MEMBERSHIP_NUMBER,
+                nama=DUAL_ROLE_NAME,
+                email=DUAL_ROLE_EMAIL,
+                no_hp=DUAL_ROLE_PHONE,
+                alamat=DUAL_ROLE_ADDRESS,
+            )
+
+            two_bank = self._ensure_user(
+                email=TWO_BANK_EMAIL,
+                name=TWO_BANK_NAME,
+                role=User.Role.NASABAH,
+                roles=[User.Role.PENGELOLA, User.Role.NASABAH],
+                bank=two_bank_managed,
+                is_primary=True,
+                no_hp=TWO_BANK_PHONE,
+                alamat=TWO_BANK_ADDRESS,
+                password=password,
+            )
+            for membership_id, bank in (
+                (TWO_BANK_REVIEW_MEMBERSHIP_ID, review_bank),
+                (TWO_BANK_OWN_MEMBERSHIP_ID, dual_role_bank),
+            ):
+                self._ensure_membership(
+                    membership_id=membership_id,
+                    user=two_bank,
+                    bank=bank,
+                    nomor=TWO_BANK_MEMBERSHIP_NUMBER,
+                    nama=TWO_BANK_NAME,
+                    email=TWO_BANK_EMAIL,
+                    no_hp=TWO_BANK_PHONE,
+                    alamat=TWO_BANK_ADDRESS,
+                )
+
+        self.stdout.write(
+            self.style.SUCCESS("Staging PIL-492 dual-role QA accounts are ready.")
+        )
+
+    @staticmethod
+    def _validate_runtime(confirmation: str) -> None:
+        if settings.PILAH_ENVIRONMENT != "staging" or settings.DEBUG:
+            raise CommandError(
+                "The dual-role fixtures can only be seeded in staging with DEBUG=false"
+            )
+        if confirmation != CONFIRMATION:
+            raise CommandError(f"Pass --confirm={CONFIRMATION} to seed the dual-role fixtures")
+        password = settings.PILAH_REVIEW_ACCOUNT_PASSWORD
+        if not password.strip():
+            raise CommandError("PILAH_REVIEW_ACCOUNT_PASSWORD must be configured on Fly staging")
+        try:
+            validate_password(password)
+        except ValidationError as exc:
+            raise CommandError(
+                "PILAH_REVIEW_ACCOUNT_PASSWORD does not meet password requirements"
+            ) from exc
+
+    @staticmethod
+    def _require_review_bank() -> BankSampah:
+        """The reviewers' active bank, created by seed_staging_review_account.
+
+        That command runs immediately before this one in
+        ``scripts/seed_staging.py`` and raises rather than skipping, so a
+        missing bank here means the pipeline order changed. Say so instead of
+        quietly building a second one.
+        """
+        bank = BankSampah.objects.select_for_update().filter(pk=REVIEW_OWN_BANK_ID).first()
+        if bank is None:
+            raise CommandError(
+                f"{REVIEW_OWN_BANK_NAME} is missing: run seed_staging_review_account first"
+            )
+        return bank
+
+    @staticmethod
+    def _ensure_bank(bank_id: UUID, nama: str) -> BankSampah:
+        bank = BankSampah.objects.select_for_update().filter(pk=bank_id).first()
+        if bank is None:
+            return BankSampah.objects.create(
+                id=bank_id,
+                nama=nama,
+                alamat="Alamat sintetis untuk QA dua role PILAH",
+                kota="Depok",
+                no_hp_pic="",
+                jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+                status=BankSampah.Status.ACTIVE,
+                is_active=True,
+            )
+        if (
+            bank.nama != nama
+            or bank.jenis_organisasi != BankSampah.OrganizationType.MANDIRI
+            or bank.parent_id is not None
+            or bank.status != BankSampah.Status.ACTIVE
+            or not bank.is_active
+        ):
+            raise CommandError(IDENTITY_CONFLICT)
+        return bank
+
+    @staticmethod
+    def _ensure_user(
+        *,
+        email: str,
+        name: str,
+        role: str,
+        roles: list[str],
+        bank: BankSampah | None,
+        is_primary: bool,
+        no_hp: str,
+        alamat: str,
+        password: str,
+    ) -> User:
+        matches = list(
+            User.objects.select_for_update().filter(email__iexact=email).order_by("pk")[:2]
+        )
+        if len(matches) > 1:
+            raise CommandError(IDENTITY_CONFLICT)
+        if not matches:
+            return User.objects.create_user(
+                email=email,
+                nama=name,
+                role=role,
+                roles=list(roles),
+                is_profile_complete=True,
+                password=password,
+                bank_sampah=bank,
+                is_primary_pengelola=is_primary,
+                no_hp=no_hp,
+                alamat=alamat,
+            )
+
+        user = matches[0]
+        # A real account must never be rewritten into a fixture. Google sign-in,
+        # staff or superuser flags, or a bank other than the fixture's all mean
+        # this email belongs to somebody else.
+        expected_bank_id = bank.pk if bank is not None else None
+        if (
+            user.google_id is not None
+            or user.is_staff
+            or user.is_superuser
+            or not user.is_active
+            or user.bank_sampah_id not in (None, expected_bank_id)
+        ):
+            raise CommandError(IDENTITY_CONFLICT)
+
+        fields: list[str] = []
+        # ``roles`` is set before any membership is written: Nasabah.clean
+        # refuses a membership whose user does not already hold the nasabah
+        # role, and the dual-role account gains its membership in this same
+        # transaction.
+        if sorted(user.roles or []) != sorted(roles):
+            user.roles = list(roles)
+            fields.append("roles")
+        if user.role != role:
+            user.role = role
+            fields.append("role")
+        if bank is not None and user.bank_sampah_id != bank.pk:
+            user.bank_sampah = bank
+            fields.append("bank_sampah")
+        if user.is_primary_pengelola != is_primary:
+            user.is_primary_pengelola = is_primary
+            fields.append("is_primary_pengelola")
+        if not user.nama:
+            user.nama = name
+            fields.append("nama")
+        if not user.is_profile_complete:
+            user.is_profile_complete = True
+            fields.append("is_profile_complete")
+        if not user.no_hp:
+            user.no_hp = no_hp
+            fields.append("no_hp")
+        if not user.alamat:
+            user.alamat = alamat
+            fields.append("alamat")
+        if not user.check_password(password):
+            user.set_password(password)
+            fields.append("password")
+        if fields:
+            user.save(update_fields=[*fields, "updated_at"])
+        return user
+
+    @staticmethod
+    def _ensure_membership(
+        *,
+        membership_id: UUID,
+        user: User,
+        bank: BankSampah,
+        nomor: str,
+        nama: str,
+        email: str,
+        no_hp: str,
+        alamat: str,
+    ) -> None:
+        membership = Nasabah.objects.select_for_update().filter(pk=membership_id).first()
+        if membership is None:
+            Nasabah.objects.create(
+                id=membership_id,
+                user=user,
+                bank_sampah=bank,
+                nomor=nomor,
+                nama=nama,
+                alamat=alamat,
+                no_hp=no_hp,
+                email=email,
+                is_active=True,
+                status=Nasabah.Status.APPROVED,
+            )
+            return
+        if (
+            membership.bank_sampah_id != bank.pk
+            or membership.user_id not in (None, user.pk)
+            or membership.email.lower() != email
+        ):
+            raise CommandError(IDENTITY_CONFLICT)
+
+        fields: list[str] = []
+        if membership.user_id is None:
+            membership.user = user
+            fields.append("user")
+        if not membership.is_active:
+            membership.is_active = True
+            fields.append("is_active")
+        if membership.status != Nasabah.Status.APPROVED:
+            membership.status = Nasabah.Status.APPROVED
+            fields.append("status")
+        if fields:
+            membership.save(update_fields=[*fields, "updated_at"])

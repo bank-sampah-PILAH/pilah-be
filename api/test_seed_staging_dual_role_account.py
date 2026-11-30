@@ -1,0 +1,189 @@
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import TestCase, override_settings
+
+from api.management.commands.seed_staging_dual_role_account import (
+    CONFIRMATION,
+    DUAL_ROLE_BANK_ID,
+    DUAL_ROLE_BANK_NAME,
+    DUAL_ROLE_EMAIL,
+    DUAL_ROLE_MEMBERSHIP_ID,
+    TWO_BANK_EMAIL,
+    TWO_BANK_MANAGED_BANK_ID,
+    TWO_BANK_MANAGED_BANK_NAME,
+)
+from api.management.commands.seed_staging_review_account import (
+    REVIEW_OWN_BANK_ID,
+    REVIEW_OWN_BANK_NAME,
+)
+from api.models import BankSampah, Nasabah, User
+from apps.authentication.services import AuthService
+
+FIXTURE_PASSWORD = "DualRoleLogin-Test-74!"
+FIXTURE_EMAILS = (DUAL_ROLE_EMAIL, TWO_BANK_EMAIL)
+
+
+@override_settings(
+    DEBUG=False,
+    PILAH_ENVIRONMENT="staging",
+    PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=FIXTURE_EMAILS,
+    PILAH_REVIEW_ACCOUNT_PASSWORD=FIXTURE_PASSWORD,
+)
+class SeedStagingDualRoleAccountTests(TestCase):
+    def setUp(self) -> None:
+        self.review_bank = BankSampah.objects.create(
+            id=REVIEW_OWN_BANK_ID,
+            nama=REVIEW_OWN_BANK_NAME,
+            no_hp_pic="",
+            jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+            status=BankSampah.Status.ACTIVE,
+            is_active=True,
+        )
+
+    @staticmethod
+    def _seed() -> None:
+        call_command("seed_staging_dual_role_account", f"--confirm={CONFIRMATION}")
+
+    def test_the_dual_role_account_manages_one_bank_and_saves_at_another(self) -> None:
+        self._seed()
+
+        user = User.objects.get(email=DUAL_ROLE_EMAIL)
+        self.assertEqual(user.role, User.Role.PENGELOLA)
+        self.assertEqual(sorted(user.roles), ["nasabah", "pengelola"])
+        self.assertEqual(user.bank_sampah_id, DUAL_ROLE_BANK_ID)
+        self.assertTrue(user.is_primary_pengelola)
+        self.assertTrue(user.check_password(FIXTURE_PASSWORD))
+
+        membership = Nasabah.objects.get(pk=DUAL_ROLE_MEMBERSHIP_ID)
+        self.assertEqual(membership.user_id, user.pk)
+        self.assertEqual(membership.bank_sampah_id, REVIEW_OWN_BANK_ID)
+        self.assertEqual(membership.status, Nasabah.Status.APPROVED)
+        self.assertTrue(membership.is_active)
+        # The point of the fixture: the bank it manages and the bank it saves at
+        # are two different organisations.
+        self.assertNotEqual(membership.bank_sampah_id, user.bank_sampah_id)
+
+    def test_each_active_role_resolves_its_own_organisation(self) -> None:
+        self._seed()
+        user = User.objects.get(email=DUAL_ROLE_EMAIL)
+
+        as_pengelola = AuthService.session_bank_data(user, active_role=User.Role.PENGELOLA)
+        as_nasabah = AuthService.session_bank_data(user, active_role=User.Role.NASABAH)
+
+        self.assertEqual(as_pengelola["bank_sampah_id"], str(DUAL_ROLE_BANK_ID))
+        self.assertEqual(as_pengelola["bank_sampah_nama"], DUAL_ROLE_BANK_NAME)
+        self.assertEqual(as_nasabah["bank_sampah_id"], str(REVIEW_OWN_BANK_ID))
+        self.assertEqual(as_nasabah["bank_sampah_nama"], REVIEW_OWN_BANK_NAME)
+
+    def test_the_two_bank_nasabah_gets_no_bank_context_at_all(self) -> None:
+        """The fixture exists to make this null visible on a real screen.
+
+        ``session_bank_data`` refuses to choose between two memberships, so
+        every bank field comes back null. The navigation shell has no bank name
+        to draw for this account.
+
+        The account manages a bank of its own on purpose. Without one, this null
+        would also be what an implementation that silently inherited the managed
+        bank produced, because there would be nothing to inherit. Here a leak
+        would show up as a bank name.
+        """
+        self._seed()
+        user = User.objects.get(email=TWO_BANK_EMAIL)
+
+        self.assertEqual(user.bank_sampah_id, TWO_BANK_MANAGED_BANK_ID)
+        self.assertEqual(sorted(user.roles), ["nasabah", "pengelola"])
+        self.assertEqual(
+            set(
+                Nasabah.objects.filter(user=user).values_list("bank_sampah_id", flat=True)
+            ),
+            {REVIEW_OWN_BANK_ID, DUAL_ROLE_BANK_ID},
+        )
+
+        session = AuthService.session_bank_data(user, active_role=User.Role.NASABAH)
+        self.assertEqual(
+            session,
+            {"bank_sampah_id": None, "bank_sampah_nama": None, "bank_sampah_status": None},
+        )
+        # In pengelola mode the same account does name its own bank, so the null
+        # above is about membership ambiguity and not a missing bank.
+        self.assertEqual(
+            AuthService.session_bank_data(user, active_role=User.Role.PENGELOLA)[
+                "bank_sampah_nama"
+            ],
+            TWO_BANK_MANAGED_BANK_NAME,
+        )
+
+    def test_seeding_twice_changes_nothing(self) -> None:
+        self._seed()
+        before = {
+            "users": set(User.objects.values_list("pk", flat=True)),
+            "banks": set(BankSampah.objects.values_list("pk", flat=True)),
+            "memberships": set(Nasabah.objects.values_list("pk", flat=True)),
+        }
+
+        self._seed()
+
+        self.assertEqual(set(User.objects.values_list("pk", flat=True)), before["users"])
+        self.assertEqual(set(BankSampah.objects.values_list("pk", flat=True)), before["banks"])
+        self.assertEqual(
+            set(Nasabah.objects.values_list("pk", flat=True)), before["memberships"]
+        )
+        self.assertEqual(Nasabah.objects.filter(user__email=TWO_BANK_EMAIL).count(), 2)
+
+    def test_a_missing_exemption_entry_skips_instead_of_failing_the_deploy(self) -> None:
+        with override_settings(PILAH_EMAIL_VERIFICATION_EXEMPT_EMAILS=(DUAL_ROLE_EMAIL,)):
+            self._seed()
+
+        self.assertFalse(User.objects.filter(email__in=FIXTURE_EMAILS).exists())
+        self.assertFalse(BankSampah.objects.filter(pk=DUAL_ROLE_BANK_ID).exists())
+
+    def test_a_missing_review_bank_is_reported_rather_than_rebuilt(self) -> None:
+        BankSampah.objects.filter(pk=REVIEW_OWN_BANK_ID).delete()
+
+        with self.assertRaisesMessage(CommandError, "seed_staging_review_account first"):
+            self._seed()
+
+    def test_seed_rejects_invalid_runtime_configuration(self) -> None:
+        cases: tuple[tuple[dict[str, object], str, str], ...] = (
+            ({"PILAH_ENVIRONMENT": "production"}, CONFIRMATION, "only be seeded in staging"),
+            ({"DEBUG": True}, CONFIRMATION, "only be seeded in staging"),
+            ({}, "WRONG", f"--confirm={CONFIRMATION}"),
+            ({"PILAH_REVIEW_ACCOUNT_PASSWORD": "   "}, CONFIRMATION, "must be configured"),
+            (
+                {"PILAH_REVIEW_ACCOUNT_PASSWORD": "short"},
+                CONFIRMATION,
+                "does not meet password requirements",
+            ),
+        )
+        for settings_override, confirmation, message in cases:
+            with self.subTest(message=message):
+                with override_settings(**settings_override):
+                    with self.assertRaisesMessage(CommandError, message):
+                        call_command(
+                            "seed_staging_dual_role_account", f"--confirm={confirmation}"
+                        )
+        self.assertFalse(User.objects.filter(email__in=FIXTURE_EMAILS).exists())
+
+    def test_a_real_account_is_never_rewritten_into_a_fixture(self) -> None:
+        User.objects.create_user(
+            email=DUAL_ROLE_EMAIL,
+            nama="Someone Real",
+            role=User.Role.PENGELOLA,
+            google_id="google-subject-1",
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
+    def test_a_conflicting_bank_of_the_same_id_is_reported(self) -> None:
+        BankSampah.objects.create(
+            id=DUAL_ROLE_BANK_ID,
+            nama="Bank Sampah Lain",
+            no_hp_pic="",
+            jenis_organisasi=BankSampah.OrganizationType.MANDIRI,
+            status=BankSampah.Status.ACTIVE,
+            is_active=True,
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
