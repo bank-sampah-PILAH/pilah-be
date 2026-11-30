@@ -1,4 +1,4 @@
-"""Owned, staging-only fixtures for PIL-393; never reset the application database."""
+"""Run-owned load-test fixtures; production requires an explicit guarded opt-in."""
 
 import json
 import os
@@ -15,7 +15,8 @@ from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
-from django.db.models import Count, F, Q, Sum
+from django.db.migrations.loader import MigrationLoader
+from django.db.models import Count, F, Q, QuerySet, Sum
 from django.db.models.functions import Floor
 from django.utils import timezone
 
@@ -39,8 +40,15 @@ from api.models import (
 from apps.waste_catalog.services import catat_harga
 
 CONFIRMATION = "PIL-393-STAGING-ONLY"
-CUSTOMERS = 1000
-HISTORY = 10000
+PRODUCTION_CONFIRMATION = "PIL-530-PRODUCTION-ONLY"
+PRODUCTION_PROJECT = "pilah-app"
+PRODUCTION_REGION = "asia-southeast2"
+PRODUCTION_SERVICE = "pilah-be"
+PRODUCTION_INSTANCE = f"{PRODUCTION_PROJECT}:{PRODUCTION_REGION}:pilah-postgres"
+PRODUCTION_DATABASE = "pilah"
+PRODUCTION_DB_USER = "pilah"
+PRODUCTION_SOCKET_ROOT = "/tmp/pil530-cloud-sql"
+FIXTURE_PROFILES = {"full": (1000, 10000), "minimal": (21, 1029)}
 FIXTURE_ACCOUNT_COUNT = 30
 FIXTURE_STAFF_COUNT = 21
 PRICE = Decimal(2500)
@@ -57,13 +65,20 @@ def private_json(path: Path, data: dict[str, Any]) -> None:
 
 
 class Command(BaseCommand):
-    help = "Prepare, reset, audit or clean up one isolated PIL-393 local/staging bank."
+    help = "Prepare, reset, audit or clean up one isolated PIL-393 load-test bank."
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.profile = "full"
+        self.customer_count, self.history_count = FIXTURE_PROFILES[self.profile]
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("action", choices=("seed", "reset", "audit", "cleanup", "telemetry"))
         parser.add_argument("--run-id", required=True)
         parser.add_argument("--confirm", required=True)
         parser.add_argument("--manifest", type=Path)
+        parser.add_argument("--profile", choices=tuple(FIXTURE_PROFILES), default="full")
+        parser.add_argument("--production-instance")
         parser.add_argument("--expected-writes", type=int)
         parser.add_argument("--expected-drafts", type=int)
         parser.add_argument("--expected-payouts", type=int)
@@ -72,6 +87,8 @@ class Command(BaseCommand):
         run_id = options["run_id"]
         action = options["action"]
         manifest_path = options["manifest"]
+        self.profile = options.get("profile", "full")
+        self.customer_count, self.history_count = FIXTURE_PROFILES[self.profile]
         self._validate_request(run_id, action, manifest_path, options)
         with transaction.atomic():
             result = self._run_action(run_id, action, manifest_path, options)
@@ -83,11 +100,33 @@ class Command(BaseCommand):
     ) -> None:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", run_id):
             raise CommandError("run-id must be 1–32 lowercase letters, digits or hyphens")
-        if options["confirm"] != CONFIRMATION:
-            raise CommandError(f"Pass --confirm={CONFIRMATION}")
+        profile = options.get("profile", "full")
+        if profile not in FIXTURE_PROFILES:
+            raise CommandError("Unknown fixture profile")
         database = settings.DATABASES["default"]
         engine = database.get("ENGINE")
         host = database.get("HOST", "")
+        production = settings.PILAH_ENVIRONMENT == "production"
+        if production:
+            socket_host = f"{PRODUCTION_SOCKET_ROOT}/{PRODUCTION_INSTANCE}"
+            if (
+                options["confirm"] != PRODUCTION_CONFIRMATION
+                or profile != "minimal"
+                or options.get("production_instance") != PRODUCTION_INSTANCE
+                or settings.DEBUG
+                or engine != "django.db.backends.postgresql"
+                or database.get("NAME") != PRODUCTION_DATABASE
+                or database.get("USER") != PRODUCTION_DB_USER
+                or host != socket_host
+                or os.getenv("PILAH_LOAD_TEST_DB_INSTANCE") != PRODUCTION_INSTANCE
+                or os.getenv("PILAH_LOAD_TEST_DB_HOST") != socket_host
+            ):
+                raise CommandError(
+                    "Production fixture access requires the exact PIL-530 opt-in, "
+                    "Cloud SQL instance, database, user, socket and minimal profile"
+                )
+        elif options["confirm"] != CONFIRMATION:
+            raise CommandError(f"Pass --confirm={CONFIRMATION}")
         staging_db_host = getattr(
             settings, "PILAH_STAGING_DB_HOST", os.getenv("PILAH_STAGING_DB_HOST", "")
         )
@@ -114,8 +153,7 @@ class Command(BaseCommand):
             and isinstance(staging_db_host, str)
             and host.lower() == staging_db_host.lower()
         )
-        # Production uses a Cloud SQL socket. Fly staging uses its separate Neon DB.
-        if not (local or staging):
+        if not production and not (local or staging):
             raise CommandError("Only a local database or staging's separate Neon DB is allowed")
         if action == "seed" and (
             manifest_path is None or not manifest_path.is_absolute() or manifest_path.exists()
@@ -167,7 +205,8 @@ class Command(BaseCommand):
         Transaksi.objects.filter(bank_sampah_id=bank_id).delete()
         JadwalKegiatan.objects.filter(bank_sampah_id=bank_id).delete()
         Nasabah.objects.filter(bank_sampah_id=bank_id).delete()
-        User.objects.filter(pk__in=self.user_ids(run_id)).delete()
+        user_model = self._user_model_for_applied_schema()
+        user_model.objects.filter(pk__in=self.user_ids(run_id)).delete()
         # Price versions are append-only and PROTECT their fixture bank/type.
         # Keep those rows with explicitly inactive archival parents.
         JenisSampah.objects.filter(bank_sampah_id=bank_id).update(is_active=False)
@@ -242,12 +281,42 @@ class Command(BaseCommand):
             or users.filter(is_superuser=True).exists()
             or users.exclude(email__endswith=f"@{run_id}.load.invalid").exists()
             or members.exclude(
-                pk__in=[fixture_id(run_id, "nasabah", index) for index in range(CUSTOMERS)]
+                pk__in=[
+                    fixture_id(run_id, "nasabah", index) for index in range(self.customer_count)
+                ]
             ).exists()
         ):
             raise CommandError("Foreign data found in fixture bank; refusing changes")
 
+    @staticmethod
+    def _user_model_for_applied_schema() -> type[Any]:
+        """Use the database's applied user schema, which may lag this branch."""
+        loader = MigrationLoader(connection)
+        if not loader.applied_migrations:
+            raise CommandError("Database has no applied migrations; refusing fixture")
+        try:
+            state = loader.project_state(nodes=list(loader.applied_migrations))
+            schema_user = state.apps.get_model(User._meta.app_label, User.__name__)
+        except LookupError as error:
+            raise CommandError("Applied migrations do not define the user model") from error
+
+        with connection.cursor() as cursor:
+            description = connection.introspection.get_table_description(
+                cursor, schema_user._meta.db_table
+            )
+        actual_columns = {column.name for column in description}
+        schema_columns = {field.column for field in schema_user._meta.local_concrete_fields}
+        if actual_columns != schema_columns:
+            raise CommandError(
+                "User table does not match its applied migration state; refusing fixture"
+            )
+
+        current_columns = {field.column for field in User._meta.local_concrete_fields}
+        return User if actual_columns == current_columns else schema_user
+
     def seed(self, run_id: str) -> dict[str, Any]:
+        user_model = self._user_model_for_applied_schema()
+        user_fields = {field.name for field in user_model._meta.local_concrete_fields}
         bank = BankSampah.objects.create(
             id=fixture_id(run_id, "bank"),
             nama=f"PIL-393 LOAD {run_id}",
@@ -261,17 +330,20 @@ class Command(BaseCommand):
         for index in range(FIXTURE_ACCOUNT_COUNT):
             role = User.Role.PENGELOLA if index < FIXTURE_STAFF_COUNT else User.Role.NASABAH
             email = f"user-{index:02d}@{run_id}.load.invalid"
-            user = User(
-                id=fixture_id(run_id, "user", index),
-                email=email,
-                nama=f"Load User {index:02d}",
-                role=role,
-                bank_sampah=bank,
-                password=password_hash,
-                email_verified=True,
-                is_profile_complete=True,
-                is_primary_pengelola=index == 0,
-            )
+            user_data: dict[str, Any] = {
+                "id": fixture_id(run_id, "user", index),
+                "email": email,
+                "nama": f"Load User {index:02d}",
+                "role": role,
+                "bank_sampah_id": bank.pk,
+                "password": password_hash,
+                "email_verified": True,
+                "is_profile_complete": True,
+                "is_primary_pengelola": index == 0,
+            }
+            if "roles" in user_fields:
+                user_data["roles"] = [role]
+            user = user_model(**user_data)
             users.append(user)
             accounts.append(
                 {
@@ -284,21 +356,26 @@ class Command(BaseCommand):
                     else None,
                 }
             )
-        User.objects.bulk_create(users)
+        if user_model is User:
+            User.objects.bulk_create(users)
+        else:
+            QuerySet(model=user_model, using=connection.alias).bulk_create(users, batch_size=500)
         members = [
             Nasabah(
                 id=fixture_id(run_id, "nasabah", index),
                 bank_sampah=bank,
-                user=users[index + FIXTURE_STAFF_COUNT] if index < 9 else None,
+                user_id=users[index + FIXTURE_STAFF_COUNT].pk
+                if index < FIXTURE_ACCOUNT_COUNT - FIXTURE_STAFF_COUNT
+                else None,
                 nomor=f"LOAD{index:04d}",
                 nama=f"Load Nasabah {index:04d}",
-                no_hp=f"+6280000{index:06d}",
+                no_hp=f"LOAD-{run_id[:8]}-{index:04d}",
                 email=users[index + FIXTURE_STAFF_COUNT].email
-                if index < 9
+                if index < FIXTURE_ACCOUNT_COUNT - FIXTURE_STAFF_COUNT
                 else f"member-{index}@{run_id}.load.invalid",
                 alamat="Synthetic test address",
             )
-            for index in range(CUSTOMERS)
+            for index in range(self.customer_count)
         ]
         Nasabah.objects.bulk_create(members)
         Saldo.objects.bulk_create([Saldo(nasabah=member) for member in members])
@@ -308,11 +385,11 @@ class Command(BaseCommand):
             nomor="LOAD01",
             nama_sampah="Load Plastik",
         )
-        catat_harga(jenis, PRICE, timezone.now(), users[0])
+        catat_harga(jenis, PRICE, timezone.now(), User(id=users[0].pk))
         start = timezone.now() + timedelta(days=1)
         JadwalKegiatan.objects.create(
             bank_sampah=bank,
-            dibuat_oleh=users[0],
+            dibuat_oleh_id=users[0].pk,
             jenis_kegiatan=JadwalKegiatan.JenisKegiatan.PENIMBANGAN,
             mulai_pada=start,
             selesai_pada=start + timedelta(hours=2),
@@ -325,8 +402,9 @@ class Command(BaseCommand):
             "bank_id": str(bank.id),
             "jenis_id": str(jenis.id),
             "price": int(PRICE),
-            "customers": CUSTOMERS,
-            "history": HISTORY,
+            "fixture_profile": self.profile,
+            "customers": self.customer_count,
+            "history": self.history_count,
             "recipient_ids": [str(member.id) for member in members],
             "staff_ids": [account["id"] for account in accounts if account["role"] == "pengelola"],
             "edit_transaction_ids": [
@@ -392,6 +470,7 @@ class Command(BaseCommand):
             raise CommandError("Fixture team changed unexpectedly; refusing reset")
         staff.update(bank_sampah_id=bank_id, is_primary_pengelola=False)
         User.objects.filter(pk=staff_ids[0]).update(is_primary_pengelola=True)
+        BankSampah.objects.filter(pk=bank_id).update(invite_token="")
 
     def history(self, run_id: str) -> None:
         bank_id = fixture_id(run_id, "bank")
@@ -402,13 +481,13 @@ class Command(BaseCommand):
             Transaksi(
                 id=fixture_id(run_id, "history", index),
                 bank_sampah_id=bank_id,
-                nasabah_id=fixture_id(run_id, "nasabah", index % CUSTOMERS),
+                nasabah_id=fixture_id(run_id, "nasabah", index % self.customer_count),
                 dicatat_oleh_id=fixture_id(run_id, "user", index % FIXTURE_STAFF_COUNT),
                 tanggal=now - timedelta(days=1 + index % 365),
                 total_nilai=PRICE,
                 catatan=f"PIL-393 baseline {run_id}",
             )
-            for index in range(HISTORY)
+            for index in range(self.history_count)
         ]
         Transaksi.objects.bulk_create(transactions, batch_size=500)
         DetailTransaksi.objects.bulk_create(
@@ -427,7 +506,7 @@ class Command(BaseCommand):
             batch_size=500,
         )
         Saldo.objects.filter(nasabah__bank_sampah_id=bank_id).update(
-            total_saldo=PRICE * (HISTORY // CUSTOMERS)
+            total_saldo=PRICE * (self.history_count // self.customer_count)
         )
 
     def audit(
@@ -442,12 +521,17 @@ class Command(BaseCommand):
         members = Nasabah.objects.filter(bank_sampah_id=bank_id)
         draft_rows = DraftPencairan.objects.filter(bank_sampah_id=bank_id)
         payout_rows = Pencairan.objects.filter(bank_sampah_id=bank_id)
-        writes, drafts, payouts = rows.count() - HISTORY, draft_rows.count(), payout_rows.count()
+        writes, drafts, payouts = (
+            rows.count() - self.history_count,
+            draft_rows.count(),
+            payout_rows.count(),
+        )
         errors: list[str] = []
         self._audit_counts(
             errors,
             bank_id,
-            members,
+            members.count(),
+            self.customer_count,
             writes,
             drafts,
             payouts,
@@ -462,18 +546,20 @@ class Command(BaseCommand):
         return {
             "run_id": run_id,
             "customers": members.count(),
-            "history": HISTORY,
+            "history": self.history_count,
+            "fixture_profile": self.profile,
             "new_writes": writes,
             "payout_drafts": drafts,
             "payouts": payouts,
             "integrity_errors": 0,
         }
 
-    @staticmethod
     def _audit_counts(
+        self,
         errors: list[str],
         bank_id: UUID,
-        members: Any,
+        member_count: int,
+        expected_member_count: int,
         writes: int,
         drafts: int,
         payouts: int,
@@ -488,7 +574,7 @@ class Command(BaseCommand):
         if expected_payouts is not None and payouts != expected_payouts:
             errors.append(f"Expected {expected_payouts} payouts, found {payouts}")
         if (
-            members.count() != CUSTOMERS
+            member_count != expected_member_count
             or User.objects.filter(bank_sampah_id=bank_id).count() != FIXTURE_ACCOUNT_COUNT
         ):
             errors.append("Fixture account/customer count changed")
