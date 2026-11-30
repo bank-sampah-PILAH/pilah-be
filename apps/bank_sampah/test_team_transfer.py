@@ -84,7 +84,7 @@ class TeamTransferTests(APITestCase):
         response = self._as(self.owner).post(URL, {"id": str(self.owner.id)}, format="json")
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("diri sendiri", response.json()["error"])
+        self.assertEqual(response.json(), {"error": "Permintaan tidak valid."})
         self.assertEqual(self._primaries(), [self.owner])
 
     def test_target_from_another_bank_is_not_found(self) -> None:
@@ -139,4 +139,4 @@ class TeamTransferTests(APITestCase):
             response = self._as(self.owner).post(URL, {"id": str(self.other.id)}, format="json")
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json(), {"error": "sudah diserahkan"})
+        self.assertEqual(response.json(), {"error": "Akses ditolak."})
