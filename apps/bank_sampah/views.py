@@ -33,8 +33,8 @@ from apps.bank_sampah.serializers import (
 from apps.bank_sampah.services import ApprovalService, BankOnboardingService, TeamService
 from shared_kernel.permissions import (
     IsActivePengelola,
-    IsPengelola,
     IsPrimaryPengelola,
+    IsRegistrationRole,
     IsSuperAdmin,
     is_review_superadmin,
 )
@@ -138,8 +138,17 @@ class SuperAdminBankSampahViewSet(viewsets.GenericViewSet):  # type: ignore[type
         )
 
 
+class CanBecomePengurus(IsRegistrationRole):
+    """A Pengurus session, or a Nasabah one taking on the Pengurus role
+    (PIL-542). Only the session's role is screened here: whether the account
+    may become a Pengurus, and granting the role, is `BankOnboardingService`'s
+    job."""
+
+    message = "Hanya pengelola atau nasabah yang dapat bergabung dengan bank sampah"
+
+
 class RegisterBankSampahView(APIView):
-    permission_classes = [IsPengelola]
+    permission_classes = [CanBecomePengurus]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     serializer_class = BankSampahRegistrationSerializer
 
@@ -159,8 +168,12 @@ class RegisterBankSampahView(APIView):
         return Response(data, status=201)
 
 
+class CanAcceptInvite(CanBecomePengurus):
+    message = "Hanya pengelola atau nasabah yang dapat menerima undangan"
+
+
 class AcceptInviteView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanAcceptInvite]
     serializer_class = InviteAcceptSerializer
 
     def post(self, request: Request) -> Response:
@@ -196,9 +209,11 @@ class TeamView(APIView):
 
 def team_payload(request: Request) -> dict[str, Any]:
     """The team list, shared so every team endpoint answers in the same shape."""
-    members = User.objects.filter(
-        bank_sampah=current_bank(request), role=User.Role.PENGELOLA, is_active=True
-    ).order_by("-is_primary_pengelola", "nama")
+    members = (
+        User.objects.with_role(User.Role.PENGELOLA)
+        .filter(bank_sampah=current_bank(request), is_active=True)
+        .order_by("-is_primary_pengelola", "nama")
+    )
     return {"members": TeamMemberSerializer(members, many=True, context={"request": request}).data}
 
 
@@ -211,12 +226,12 @@ class TeamTransferView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             TeamService.transfer_primary(current_user(request), serializer.validated_data["id"])
-        except PermissionError as exc:
-            return Response({"error": str(exc)}, status=403)
-        except ValueError as exc:
-            return Response({"error": str(exc)}, status=400)
-        except LookupError as exc:
-            return Response({"error": str(exc)}, status=404)
+        except PermissionError as _exc:
+            return Response({"error": "Akses ditolak."}, status=403)
+        except ValueError as _exc:
+            return Response({"error": "Permintaan tidak valid."}, status=400)
+        except LookupError as _exc:
+            return Response({"error": "Data tidak ditemukan."}, status=404)
         return Response(team_payload(request))
 
 

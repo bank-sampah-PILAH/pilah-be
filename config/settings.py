@@ -131,6 +131,7 @@ DATABASES = {
         "PASSWORD": os.getenv("DB_PASSWORD", ""),
         "HOST": os.getenv("DB_HOST", ""),
         "PORT": os.getenv("DB_PORT", ""),
+        "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "60")),
         "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
             option: os.environ[variable]
@@ -228,9 +229,7 @@ if DEBUG:
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": tuple(_RENDERER),
-    "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
-    ),
+    "DEFAULT_AUTHENTICATION_CLASSES": ("shared_kernel.authentication.RoleJWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_PAGINATION_CLASS": "shared_kernel.pagination.StandardPagination",
     "PAGE_SIZE": 20,
@@ -242,7 +241,11 @@ REST_FRAMEWORK = {
     # Cloud Run appends the client and two proxy addresses to XFF; this count
     # makes DRF select the client while ignoring any caller-supplied prefix.
     "NUM_PROXIES": 3,
-    "DEFAULT_THROTTLE_RATES": {"statement_pdf": "10/min", "password_login": "5/min"},
+    "DEFAULT_THROTTLE_RATES": {
+        "statement_pdf": "10/min",
+        "password_login": "5/min",
+        "switch_role": "10/min",
+    },
 }
 
 # Swagger UI is served from a public CDN. drf-spectacular defaults both of
@@ -325,6 +328,13 @@ LOGGING = {
         },
     },
     "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        "pilah.security.role_switch": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
 }
 
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
