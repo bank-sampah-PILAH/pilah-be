@@ -22,7 +22,6 @@ from api.management.commands.load_test_data import (
     CONFIRMATION,
     PRODUCTION_CONFIRMATION,
     PRODUCTION_INSTANCE,
-    PRODUCTION_SOCKET_ROOT,
     Command,
     fixture_id,
 )
@@ -269,59 +268,62 @@ class LoadTestDataTests(TransactionTestCase):
             Command._validate_request("run", "audit", None, {"confirm": CONFIRMATION})
 
     def test_production_fixture_requires_exact_opt_in_and_cloud_sql_target(self) -> None:
-        socket_host = f"{PRODUCTION_SOCKET_ROOT}/{PRODUCTION_INSTANCE}"
-        database = {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": "pilah",
-            "USER": "pilah",
-            "HOST": socket_host,
-            "PORT": "5432",
-        }
-        options = {
-            "confirm": PRODUCTION_CONFIRMATION,
-            "profile": "minimal",
-            "production_instance": PRODUCTION_INSTANCE,
-        }
-        with (
-            override_settings(
-                DEBUG=False,
-                PILAH_ENVIRONMENT="production",
-                DATABASES={"default": database},
-            ),
-            patch.dict(
-                "os.environ",
-                {
-                    "PILAH_LOAD_TEST_DB_INSTANCE": PRODUCTION_INSTANCE,
-                    "PILAH_LOAD_TEST_DB_HOST": socket_host,
-                },
-            ),
-        ):
-            Command._validate_request("prod-run", "audit", None, options)
-            rejected = (
-                {**options, "confirm": CONFIRMATION},
-                {**options, "profile": "full"},
-                {**options, "production_instance": "wrong-project:region:db"},
-            )
-            for invalid_options in rejected:
-                with self.subTest(options=invalid_options), self.assertRaises(CommandError):
-                    Command._validate_request("prod-run", "audit", None, invalid_options)
+        with TemporaryDirectory(prefix="pil530-cloud-sql-") as socket_root:
+            socket_host = f"{socket_root}/{PRODUCTION_INSTANCE}"
+            database = {
+                "ENGINE": "django.db.backends.postgresql",
+                "NAME": "pilah",
+                "USER": "pilah",
+                "HOST": socket_host,
+                "PORT": "5432",
+            }
+            options = {
+                "confirm": PRODUCTION_CONFIRMATION,
+                "profile": "minimal",
+                "production_instance": PRODUCTION_INSTANCE,
+            }
+            with (
+                override_settings(
+                    DEBUG=False,
+                    PILAH_ENVIRONMENT="production",
+                    DATABASES={"default": database},
+                ),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "PILAH_LOAD_TEST_DB_INSTANCE": PRODUCTION_INSTANCE,
+                        "PILAH_LOAD_TEST_DB_HOST": socket_host,
+                        "PILAH_LOAD_TEST_SOCKET_ROOT": socket_root,
+                    },
+                ),
+            ):
+                Command._validate_request("prod-run", "audit", None, options)
+                rejected = (
+                    {**options, "confirm": CONFIRMATION},
+                    {**options, "profile": "full"},
+                    {**options, "production_instance": "wrong-project:region:db"},
+                )
+                for invalid_options in rejected:
+                    with self.subTest(options=invalid_options), self.assertRaises(CommandError):
+                        Command._validate_request("prod-run", "audit", None, invalid_options)
 
-        with (
-            override_settings(
-                DEBUG=False,
-                PILAH_ENVIRONMENT="production",
-                DATABASES={"default": {**database, "NAME": "other"}},
-            ),
-            patch.dict(
-                "os.environ",
-                {
-                    "PILAH_LOAD_TEST_DB_INSTANCE": PRODUCTION_INSTANCE,
-                    "PILAH_LOAD_TEST_DB_HOST": socket_host,
-                },
-            ),
-            self.assertRaises(CommandError),
-        ):
-            Command._validate_request("prod-run", "audit", None, options)
+            with (
+                override_settings(
+                    DEBUG=False,
+                    PILAH_ENVIRONMENT="production",
+                    DATABASES={"default": {**database, "NAME": "other"}},
+                ),
+                patch.dict(
+                    "os.environ",
+                    {
+                        "PILAH_LOAD_TEST_DB_INSTANCE": PRODUCTION_INSTANCE,
+                        "PILAH_LOAD_TEST_DB_HOST": socket_host,
+                        "PILAH_LOAD_TEST_SOCKET_ROOT": socket_root,
+                    },
+                ),
+                self.assertRaises(CommandError),
+            ):
+                Command._validate_request("prod-run", "audit", None, options)
 
     def test_staging_guard_reads_host_allowlist_from_environment_without_updated_settings(
         self,

@@ -144,10 +144,8 @@ class ProductionDeploymentTests(unittest.TestCase):
         proxy.wait.side_effect = [TimeoutExpired(["cloud-sql-proxy"], timeout=10), None]
 
         with (
-            patch.object(Path, "mkdir"),
             patch.object(Path, "exists", return_value=True),
             patch("tests.load.production.subprocess.Popen", return_value=proxy),
-            patch("tests.load.production.shutil.rmtree"),
         ):
             with production.production_database_environment(deployment):
                 pass
@@ -159,21 +157,16 @@ class ProductionDeploymentTests(unittest.TestCase):
     def test_cloud_sql_proxy_failures_never_yield_database_environment(self) -> None:
         deployment = production.validate_service(service_resource())
         with (
-            patch.object(Path, "mkdir"),
             patch("tests.load.production.subprocess.Popen", side_effect=OSError("missing")),
-            patch("tests.load.production.shutil.rmtree") as remove_socket,
         ):
             with self.assertRaisesRegex(RuntimeError, "no production DB was contacted"):
                 enter_database_environment(deployment)
-            remove_socket.assert_called_once_with(production.SOCKET_ROOT, ignore_errors=True)
 
         exited_proxy = Mock()
         exited_proxy.poll.return_value = 1
         with (
-            patch.object(Path, "mkdir"),
             patch.object(Path, "exists", return_value=False),
             patch("tests.load.production.subprocess.Popen", return_value=exited_proxy),
-            patch("tests.load.production.shutil.rmtree"),
         ):
             with self.assertRaisesRegex(RuntimeError, "exited before creating its socket"):
                 enter_database_environment(deployment)
@@ -184,23 +177,13 @@ class ProductionDeploymentTests(unittest.TestCase):
         proxy.poll.return_value = None
 
         with (
-            patch.object(Path, "mkdir"),
             patch.object(Path, "exists", return_value=False),
             patch("tests.load.production.subprocess.Popen", return_value=proxy),
             patch("tests.load.production.time.sleep"),
-            patch("tests.load.production.shutil.rmtree"),
         ):
             with self.assertRaisesRegex(RuntimeError, "did not open the allowlisted socket"):
                 enter_database_environment(deployment)
         self.assertEqual(proxy.poll.call_count, 40)
-
-        with (
-            patch.object(Path, "mkdir", side_effect=FileExistsError),
-            patch("tests.load.production.subprocess.Popen") as popen,
-        ):
-            with self.assertRaisesRegex(RuntimeError, "refusing reuse"):
-                enter_database_environment(deployment)
-        popen.assert_not_called()
 
 class ProductionMetricsTests(unittest.TestCase):
     def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:
