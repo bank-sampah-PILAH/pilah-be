@@ -235,6 +235,63 @@ class SeedStagingDualRoleAccountTests(TestCase):
         with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
             self._seed()
 
+    def test_an_orphaned_membership_is_adopted_and_reactivated(self) -> None:
+        """The membership repair path, the counterpart of the user one.
+
+        A membership left behind by an earlier run can be unlinked, switched
+        off, or still pending. All three are repairable without touching its
+        identity, and the seed has to finish the job rather than leave the
+        account unable to see the bank it saves at.
+        """
+        Nasabah.objects.create(
+            id=DUAL_ROLE_MEMBERSHIP_ID,
+            user=None,
+            bank_sampah=self.review_bank,
+            nomor="NAS-ORPHAN",
+            nama="Baris Lama",
+            alamat="Alamat lama",
+            no_hp="+6285550000999",
+            email=DUAL_ROLE_EMAIL,
+            is_active=False,
+            status=Nasabah.Status.PENDING,
+        )
+
+        self._seed()
+
+        membership = Nasabah.objects.get(pk=DUAL_ROLE_MEMBERSHIP_ID)
+        self.assertEqual(membership.user_id, User.objects.get(email=DUAL_ROLE_EMAIL).pk)
+        self.assertTrue(membership.is_active)
+        self.assertEqual(membership.status, Nasabah.Status.APPROVED)
+        self.assertEqual(membership.bank_sampah_id, REVIEW_OWN_BANK_ID)
+
+    def test_a_membership_belonging_to_someone_else_is_reported(self) -> None:
+        Nasabah.objects.create(
+            id=DUAL_ROLE_MEMBERSHIP_ID,
+            user=None,
+            bank_sampah=self.review_bank,
+            nomor="NAS-ORANGLAIN",
+            nama="Orang Lain",
+            alamat="Alamat lain",
+            no_hp="+6285550000998",
+            email="orang.lain@example.com",
+            is_active=True,
+            status=Nasabah.Status.APPROVED,
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
+    def test_two_rows_for_one_fixture_email_are_reported(self) -> None:
+        """``email__iexact`` can match more than one row, and then the command
+        must refuse rather than pick one and rewrite it."""
+        User.objects.create_user(email=DUAL_ROLE_EMAIL, nama="Satu", role=User.Role.PENGELOLA)
+        User.objects.create_user(
+            email=DUAL_ROLE_EMAIL.upper(), nama="Dua", role=User.Role.PENGELOLA
+        )
+
+        with self.assertRaisesMessage(CommandError, "conflicts with existing data"):
+            self._seed()
+
     def test_a_conflicting_bank_of_the_same_id_is_reported(self) -> None:
         BankSampah.objects.create(
             id=DUAL_ROLE_BANK_ID,
