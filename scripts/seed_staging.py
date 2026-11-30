@@ -29,7 +29,16 @@ def seed_staging() -> None:
         "seed_staging_review_account",
         "--confirm=SEED-PILAH-STAGING-REVIEW-ACCOUNT",
     ]
-    for seed_command in (command, review_command):
+    # PIL-492's QA accounts. Last, because the dual-role fixture joins the bank
+    # the review command creates. It skips itself rather than failing when its
+    # emails are not exemption-listed, so it cannot break a deploy.
+    dual_role_command = [
+        "python",
+        "/app/manage.py",
+        "seed_staging_dual_role_account",
+        "--confirm=SEED-PILAH-STAGING-DUAL-ROLE-ACCOUNT",
+    ]
+    for seed_command in (command, review_command, dual_role_command):
         subprocess.run(
             [
                 "flyctl",
