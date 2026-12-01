@@ -111,7 +111,13 @@ class ProductionDeploymentTests(unittest.TestCase):
 
         with (
             patch.dict(
-                "os.environ", {"PATH": "/test/path", "UNRELATED_SECRET": "hidden"}, clear=True
+                "os.environ",
+                {
+                    "PATH": "/test/path",
+                    "PYTHONPATH": "/tmp/untrusted",
+                    "UNRELATED_SECRET": "hidden",
+                },
+                clear=True,
             ),
             patch.object(Path, "exists", return_value=True),
             patch("tests.load.production.subprocess.Popen", return_value=proxy) as popen,
@@ -119,12 +125,14 @@ class ProductionDeploymentTests(unittest.TestCase):
             with production.production_database_environment(deployment) as environment:
                 socket_root = Path(environment["DB_HOST"]).parent
                 self.assertEqual(environment["PATH"], "/test/path")
+                self.assertNotIn("PYTHONPATH", environment)
                 self.assertNotIn("UNRELATED_SECRET", environment)
                 self.assertNotEqual(socket_root, Path("/tmp/pil530-cloud-sql"))
                 self.assertEqual(socket_root.parent, Path("/tmp"))
                 self.assertEqual(stat.S_IMODE(socket_root.stat().st_mode), 0o700)
                 self.assertEqual(environment["DB_HOST"], str(socket_root / production.INSTANCE))
                 self.assertEqual(environment["DB_PASSWORD"], "test-only-password")
+                self.assertEqual(environment["PYTHON_DOTENV_DISABLED"], "1")
 
             proxy_args = popen.call_args.args[0]
             self.assertEqual(proxy_args[:3], ["cloud-sql-proxy", "--unix-socket", str(socket_root)])

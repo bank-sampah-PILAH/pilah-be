@@ -252,13 +252,17 @@ class Command(BaseCommand):
             self.restore_team(run_id, bank_id)
             return self.audit(run_id, 0, 0, 0)
         Transaksi.objects.filter(bank_sampah_id=bank_id).delete()
-        JadwalKegiatan.objects.filter(bank_sampah_id=bank_id).delete()
+        JadwalKegiatan.objects.filter(
+            bank_sampah_id=bank_id, pk=fixture_id(run_id, "jadwal")
+        ).delete()
         Nasabah.objects.filter(bank_sampah_id=bank_id).delete()
         user_model = self._user_model_for_applied_schema()
         user_model.objects.filter(pk__in=self.user_ids(run_id)).delete()
         # Price versions are append-only and PROTECT their fixture bank/type.
         # Keep those rows with explicitly inactive archival parents.
-        JenisSampah.objects.filter(bank_sampah_id=bank_id).update(is_active=False)
+        JenisSampah.objects.filter(bank_sampah_id=bank_id, pk=fixture_id(run_id, "jenis")).update(
+            is_active=False
+        )
         BankSampah.objects.filter(pk=bank_id).update(is_active=False)
         retained_prices = HargaSampah.objects.filter(bank_sampah_id=bank_id).count()
         return {
@@ -314,6 +318,12 @@ class Command(BaseCommand):
         bank = BankSampah.objects.filter(pk=bank_id, nama=f"PIL-393 LOAD {run_id}").first()
         if not bank:
             raise CommandError("Owned fixture bank not found")
+        if (
+            not bank.is_active
+            or bank.status != BankSampah.Status.ACTIVE
+            or bank.jenis_organisasi != BankSampah.OrganizationType.INDUK
+        ):
+            raise CommandError("Fixture bank must remain active INDUK; refusing changes")
         users = User.objects.filter(bank_sampah_id=bank_id)
         fixture_users = User.objects.filter(pk__in=self.user_ids(run_id))
         members = Nasabah.objects.filter(bank_sampah_id=bank_id)
@@ -333,6 +343,14 @@ class Command(BaseCommand):
                 pk__in=[
                     fixture_id(run_id, "nasabah", index) for index in range(self.customer_count)
                 ]
+            ).exists()
+            or JadwalKegiatan.objects.filter(bank_sampah_id=bank_id).count() != 1
+            or not JadwalKegiatan.objects.filter(
+                bank_sampah_id=bank_id, pk=fixture_id(run_id, "jadwal")
+            ).exists()
+            or JenisSampah.objects.filter(bank_sampah_id=bank_id).count() != 1
+            or not JenisSampah.objects.filter(
+                bank_sampah_id=bank_id, pk=fixture_id(run_id, "jenis")
             ).exists()
         ):
             raise CommandError("Foreign data found in fixture bank; refusing changes")
@@ -371,6 +389,7 @@ class Command(BaseCommand):
             nama=f"PIL-393 LOAD {run_id}",
             no_hp_pic="",
             alamat="Synthetic load-test data only",
+            jenis_organisasi=BankSampah.OrganizationType.INDUK,
         )
         password = secrets.token_urlsafe(24)
         password_hash = make_password(password)
@@ -437,6 +456,7 @@ class Command(BaseCommand):
         catat_harga(jenis, PRICE, timezone.now(), User(id=users[0].pk))
         start = timezone.now() + timedelta(days=1)
         JadwalKegiatan.objects.create(
+            id=fixture_id(run_id, "jadwal"),
             bank_sampah=bank,
             dibuat_oleh_id=users[0].pk,
             jenis_kegiatan=JadwalKegiatan.JenisKegiatan.PENIMBANGAN,

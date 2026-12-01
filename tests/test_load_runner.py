@@ -1,6 +1,7 @@
 import argparse
 import importlib.util
 import json
+import os
 import runpy
 import sys
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
@@ -243,22 +244,33 @@ class LoadRunnerTests(SimpleTestCase):
                 stderr="",
             )
 
-            with (
-                patch.object(
-                    runner,
-                    "production_database_environment",
-                    return_value=nullcontext({"DB_NAME": "pilah"}),
-                ) as database_environment,
-                patch.object(runner.subprocess, "run", return_value=result) as run,
-            ):
-                self.assertEqual(
-                    runner.fixture(args, "seed"),
-                    {"run_id": "test-run", "customers": 21, "history": 1029},
-                )
+            original_cwd = Path.cwd()
+            try:
+                os.chdir(folder)
+                with (
+                    patch.object(
+                        runner,
+                        "production_database_environment",
+                        return_value=nullcontext({"DB_NAME": "pilah"}),
+                    ) as database_environment,
+                    patch.object(runner.subprocess, "run", return_value=result) as run,
+                ):
+                    self.assertEqual(
+                        runner.fixture(args, "seed"),
+                        {"run_id": "test-run", "customers": 21, "history": 1029},
+                    )
+            finally:
+                os.chdir(original_cwd)
 
             database_environment.assert_called_once_with(deployment)
             command = run.call_args.args[0]
-            self.assertEqual(command[:4], ["python", "manage.py", "load_test_data", "seed"])
+            runner_file = runner.__file__
+            assert runner_file is not None
+            expected_root = Path(runner_file).resolve().parents[2]
+            self.assertEqual(
+                command[:4],
+                [runner.sys.executable, str(expected_root / "manage.py"), "load_test_data", "seed"],
+            )
             self.assertIn("--run-id", command)
             self.assertIn("test-run", command)
             self.assertIn("--confirm", command)
@@ -271,6 +283,7 @@ class LoadRunnerTests(SimpleTestCase):
             self.assertIn(runner.PRODUCTION_INSTANCE, command)
             self.assertEqual(run.call_args.kwargs["env"], {"DB_NAME": "pilah"})
             self.assertFalse(run.call_args.kwargs["shell"])
+            self.assertEqual(run.call_args.kwargs["cwd"], expected_root)
 
     def test_fixture_rejects_staging_seed_before_health_or_remote_access(self) -> None:
         args = argparse.Namespace(run_id="test-run", base_url=runner.STAGING)
