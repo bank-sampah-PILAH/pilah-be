@@ -26,6 +26,11 @@ the 21 Pengurus burst to write to separate members; 1,029 divides evenly over
 `full` profile remains 1,000 members and 10,000 historical setoran for local or
 staging runs.
 
+The synthetic bank is created as an active `induk` organization so it stays out
+of the customer bank directory. Load-test Nasabah memberships are directly
+pre-seeded as approved; this fixture does not represent or measure membership
+registration or joining an `induk` bank.
+
 The production runner requires `--production`, the exact
 `--confirm-production=PIL-530-PRODUCTION-ONLY`, and `--profile=minimal`. Before
 any production API or database access it checks the exact GCP project, region,

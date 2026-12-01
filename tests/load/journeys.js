@@ -510,10 +510,10 @@ function customer(account) {
   const bank = request(account, 'nasabah_bank', '/nasabah/me/bank-sampah').body;
   if (bank.id !== manifest.bank_id) fault('Nasabah bank detail is outside its fixture membership');
   pause();
-  const directory = rows(request(account, 'bank_directory', '/bank-sampah').body);
-  if (!directory.some(row => row.id === manifest.bank_id) ||
+  const directory = request(account, 'bank_directory', '/bank-sampah').body;
+  if (!Array.isArray(directory) || directory.some(row => row.id === manifest.bank_id) ||
       !directory.every(row => typeof row.id === 'string')) {
-    fault('Bank directory is empty or malformed');
+    fault('Bank directory is malformed or exposes the private load fixture');
   }
   pause();
   if (!reportExportsDone) {

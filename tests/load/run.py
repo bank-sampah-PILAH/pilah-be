@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 LOAD_DIR = Path(__file__).resolve().parent
+REPO_ROOT = LOAD_DIR.parent.parent
 if str(LOAD_DIR) not in sys.path:
     sys.path.insert(0, str(LOAD_DIR))
 
@@ -263,6 +264,8 @@ def _execute_fixture_command(
             shell=False,
         )
     if deployment is not None:
+        command[0] = sys.executable
+        command[1] = str(REPO_ROOT / "manage.py")
         with production_database_environment(deployment) as production_environment:
             return subprocess.run(
                 command,
@@ -271,6 +274,7 @@ def _execute_fixture_command(
                 text=True,
                 timeout=180,
                 shell=False,
+                cwd=REPO_ROOT,
                 env=production_environment,
             )
     command[0] = sys.executable
