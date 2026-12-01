@@ -264,7 +264,9 @@ class LoadRunnerTests(SimpleTestCase):
 
             database_environment.assert_called_once_with(deployment)
             command = run.call_args.args[0]
-            expected_root = Path(runner.__file__).resolve().parents[2]
+            runner_file = runner.__file__
+            assert runner_file is not None
+            expected_root = Path(runner_file).resolve().parents[2]
             self.assertEqual(
                 command[:4],
                 [runner.sys.executable, str(expected_root / "manage.py"), "load_test_data", "seed"],
