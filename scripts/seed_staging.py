@@ -29,7 +29,17 @@ def seed_staging() -> None:
         "seed_staging_review_account",
         "--confirm=SEED-PILAH-STAGING-REVIEW-ACCOUNT",
     ]
-    for seed_command in (command, review_command):
+    # PIL-492's QA accounts. Last, because the dual-role fixture joins the bank
+    # the review command creates. Unlike that one it needs no Fly secret: it
+    # marks its own rows email_verified rather than relying on the exemption
+    # allowlist, so there is nothing to configure before a deploy seeds it.
+    dual_role_command = [
+        "python",
+        "/app/manage.py",
+        "seed_staging_dual_role_account",
+        "--confirm=SEED-PILAH-STAGING-DUAL-ROLE-ACCOUNT",
+    ]
+    for seed_command in (command, review_command, dual_role_command):
         subprocess.run(
             [
                 "flyctl",

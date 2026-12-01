@@ -21,7 +21,7 @@ class SeedStagingPipelineTests(SimpleTestCase):
     def test_seed_passes_validated_emails_as_data_without_shell_execution(self) -> None:
         with patch.dict(os.environ, SEED_ENV, clear=True), patch("subprocess.run") as run:
             seed_staging()
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 3)
             commands = []
             for invocation in run.call_args_list:
                 argv = invocation.args[0]
@@ -47,6 +47,17 @@ class SeedStagingPipelineTests(SimpleTestCase):
                     "--confirm=SEED-PILAH-STAGING-REVIEW-ACCOUNT",
                 ],
             )
+            # The dual-role fixture joins the bank the review command creates,
+            # so it has to run after it.
+            self.assertEqual(
+                commands[2],
+                [
+                    "python",
+                    "/app/manage.py",
+                    "seed_staging_dual_role_account",
+                    "--confirm=SEED-PILAH-STAGING-DUAL-ROLE-ACCOUNT",
+                ],
+            )
 
             for invalid in ("", "x@example.com' ; touch /tmp/pwned #", "$(id)@example.com"):
                 os.environ["PILAH_SEED_PENGURUS_EMAIL"] = invalid
@@ -56,7 +67,7 @@ class SeedStagingPipelineTests(SimpleTestCase):
                 run.assert_not_called()
 
     def test_seed_propagates_failure_and_stops_at_the_failed_remote_command(self) -> None:
-        for failed_index in (0, 1):
+        for failed_index in (0, 1, 2):
             with self.subTest(failed_index=failed_index):
                 failure = CalledProcessError(1, "flyctl")
                 with (
