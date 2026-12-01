@@ -61,6 +61,14 @@ membership's address through the API. The seed runs after every deploy under
 fixture into a failed deployment step. Only differences the API cannot produce,
 such as an organisation type, a parent, a deactivated bank, or a membership
 pointing at another bank or user, still raise.
+
+A fixture user's own address is in that second group, unlike a membership's.
+``email`` is read-only on ``UserProfileSerializer``, so the API cannot move it,
+and a reserved row whose address has moved is refused rather than repaired. A
+difference in case alone is tolerated, because the comparison lowers both
+sides. If the address really does move, which takes a direct database edit,
+the refusal fails the deploy's seed step and the row has to be put back by
+hand; nothing here will repair it.
 """
 
 from argparse import ArgumentParser
@@ -106,6 +114,16 @@ TWO_BANK_MANAGED_BANK_NAME = "Bank Sampah PILAH Dua Bank"
 DUAL_ROLE_USER_ID = UUID("00000000-0000-4000-8000-000000000497")
 TWO_BANK_USER_ID = UUID("00000000-0000-4000-8000-000000000498")
 
+# The membership numbers deliberately do not follow the ``NAS-0001`` shape, and
+# nothing reads them as a number. ``Nasabah.nomor_berikut`` is the only code
+# that parses the numeric part, and it filters on ``^NAS-\d+$`` first, so a
+# fixture row never enters its ``max()`` and can never consume a number a real
+# nasabah would be given. ``AuthService._next_nasabah_nomor`` counts rows
+# instead of parsing them. Reporting carries ``nomor`` as text throughout:
+# ``_excel_text`` in ``reporting.exporter``, a statement cell in
+# ``reporting.render``, and the ``Riwayat_Aktivitas_<nomor>.pdf`` filename.
+# A name that reads as a fixture is therefore the safer choice here, the same
+# one ``seed_staging_review_account`` makes with ``NAS-REVIEWER``.
 DUAL_ROLE_MEMBERSHIP_ID = UUID("00000000-0000-4000-8000-000000000493")
 DUAL_ROLE_MEMBERSHIP_NUMBER = "NAS-DUALROLE"
 
@@ -221,6 +239,13 @@ class Command(BaseCommand):
 
     @staticmethod
     def _ensure_bank(bank_id: UUID, nama: str) -> BankSampah:
+        # A fixture bank is created ACTIVE and ``is_active`` outright, skipping
+        # the registration and approval flow a real bank sampah goes through.
+        # That is the one shape here the API would not have produced, and it is
+        # deliberate: ``IsActivePengelola`` requires both of those, so a bank
+        # left pending would refuse every pengurus endpoint the role-switch
+        # scenarios exist to exercise. It is also why the guard below treats a
+        # non-active status as a conflict rather than drift to repair.
         bank = BankSampah.objects.select_for_update().filter(pk=bank_id).first()
         if bank is None:
             return BankSampah.objects.create(
