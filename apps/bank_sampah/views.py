@@ -403,12 +403,12 @@ class TeamPrimaryChangeView(APIView):
             TeamService.set_primary(
                 current_user(request), serializer.validated_data["id"], primary=self.primary
             )
-        except PermissionError as exc:
-            return Response({"error": str(exc)}, status=403)
-        except ValueError as exc:
-            return Response({"error": str(exc)}, status=400)
-        except LookupError as exc:
-            return Response({"error": str(exc)}, status=404)
+        except PermissionError as _exc:
+            return Response({"error": "Akses ditolak."}, status=403)
+        except ValueError as _exc:
+            return Response({"error": "Permintaan tidak valid."}, status=400)
+        except LookupError as _exc:
+            return Response({"error": "Data tidak ditemukan."}, status=404)
         return Response(team_payload(request))
 
 

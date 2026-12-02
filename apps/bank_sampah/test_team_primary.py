@@ -152,6 +152,18 @@ class TeamPrimaryTests(APITestCase):
             response = self.client.post(PROMOTE, {"id": str(self.other.pk)})
         self.assertEqual(response.status_code, 403)
 
+    def test_api_errors_do_not_expose_internal_exception_details(self) -> None:
+        for exception, status, message in (
+            (PermissionError("private permission details"), 403, "Akses ditolak."),
+            (ValueError("private validation details"), 400, "Permintaan tidak valid."),
+            (LookupError("private lookup details"), 404, "Data tidak ditemukan."),
+        ):
+            with self.subTest(error=type(exception).__name__):
+                with mock.patch.object(TeamService, "set_primary", side_effect=exception):
+                    response = self.client.post(PROMOTE, {"id": str(self.other.pk)})
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), {"error": message})
+
 
 @skipUnlessDBFeature("has_select_for_update")
 class TeamPrimaryConcurrencyTests(TransactionTestCase):
