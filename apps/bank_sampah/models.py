@@ -153,6 +153,33 @@ class BankSampahApprovalLog(models.Model):
         db_table = "bs_approval_log"
 
 
+class PengurusUtamaChangeLog(models.Model):
+    """Audit changes to lead privileges without storing names or contact details."""
+
+    class Action(models.TextChoices):
+        PROMOTED = "promoted", "Promoted"
+        DEMOTED = "demoted", "Demoted"
+        REMOVED = "removed", "Removed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    bank_sampah = models.ForeignKey(
+        BankSampah, on_delete=models.PROTECT, related_name="primary_change_logs"
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="primary_changes_made"
+    )
+    target = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="primary_changes_received"
+    )
+    action = models.CharField(max_length=16, choices=Action.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "api"
+        db_table = "pengurus_utama_change_log"
+        ordering = ["-created_at"]
+
+
 class PengurusDikeluarkan(models.Model):
     """A pengurus the Pengurus Utama removed from a bank (CPBI-36).
 

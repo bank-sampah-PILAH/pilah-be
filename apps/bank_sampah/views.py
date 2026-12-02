@@ -391,6 +391,31 @@ class TeamTransferView(APIView):
         return Response(team_payload(request))
 
 
+class TeamPrimaryChangeView(APIView):
+    permission_classes = [IsPrimaryPengelola]
+    serializer_class = TeamTransferSerializer
+    primary = True
+
+    def post(self, request: Request) -> Response:
+        serializer = TeamTransferSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            TeamService.set_primary(
+                current_user(request), serializer.validated_data["id"], primary=self.primary
+            )
+        except PermissionError as exc:
+            return Response({"error": str(exc)}, status=403)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=400)
+        except LookupError as exc:
+            return Response({"error": str(exc)}, status=404)
+        return Response(team_payload(request))
+
+
+class TeamDemoteView(TeamPrimaryChangeView):
+    primary = False
+
+
 class TeamMemberView(APIView):
     permission_classes = [IsPrimaryPengelola]
     serializer_class = TeamMemberSerializer
