@@ -95,6 +95,15 @@ class UserAdmin(BaseUserAdmin):  # type: ignore[type-arg]  # stubs are generic, 
                 fields += ("is_profile_complete",)
         return fields
 
+    @staticmethod
+    def _guard_primary_changes(current: User, obj: User, changed: set[str]) -> None:
+        if not current.is_primary_pengelola:
+            return
+        if "bank_sampah" in changed or ("is_active" in changed and not obj.is_active):
+            raise PermissionDenied("Kelola jabatan Pengurus Utama melalui halaman tim.")
+        if "is_profile_complete" in changed and not obj.is_profile_complete:
+            raise PermissionDenied("Profil Pengurus Utama tidak dapat dinonaktifkan.")
+
     def save_model(self, request: HttpRequest, obj: User, form: Any, change: bool) -> None:
         if not change:
             super().save_model(request, obj, form, change)
@@ -107,11 +116,7 @@ class UserAdmin(BaseUserAdmin):  # type: ignore[type-arg]  # stubs are generic, 
             if snapshot.bank_sampah_id != current.bank_sampah_id:
                 raise PermissionDenied("Data tim berubah. Muat ulang halaman dan coba lagi.")
             changed = set(form.changed_data)
-            if current.is_primary_pengelola:
-                if "bank_sampah" in changed or ("is_active" in changed and not obj.is_active):
-                    raise PermissionDenied("Kelola jabatan Pengurus Utama melalui halaman tim.")
-                if "is_profile_complete" in changed and not obj.is_profile_complete:
-                    raise PermissionDenied("Profil Pengurus Utama tidak dapat dinonaktifkan.")
+            self._guard_primary_changes(current, obj, changed)
             # A concurrent promotion must not be silently lost by this stale form.
             obj.is_primary_pengelola = current.is_primary_pengelola
             # The admin form does not expose roles. Preserve current assignments,

@@ -18,6 +18,7 @@ from apps.authentication.api import lock_for_onboarding
 from apps.notification.api import DEFAULT_WA_TEMPLATE, queue_push
 
 PENDING_ONLY_MESSAGE = "Hanya pengajuan berstatus menunggu yang dapat diproses"
+PENGURUS_NOT_FOUND_MESSAGE = "Pengurus tidak ditemukan di bank sampah ini"
 
 
 class ApprovalService:
@@ -211,7 +212,7 @@ class TeamService:
                 .first()
             )
             if target is None:
-                raise LookupError("Pengurus tidak ditemukan di bank sampah ini")
+                raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
             current.is_primary_pengelola = False
             current.save(update_fields=["is_primary_pengelola", "updated_at"])
             TeamService._audit(bank, current, current, PengurusUtamaChangeLog.Action.DEMOTED)
@@ -268,7 +269,7 @@ class TeamService:
                 targets.filter(is_profile_complete=True).first() if primary else targets.first()
             )
             if target is None:
-                raise LookupError("Pengurus tidak ditemukan di bank sampah ini")
+                raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
             if target.is_primary_pengelola == primary:
                 raise ValueError("Jabatan pengurus sudah sesuai")
             target.is_primary_pengelola = primary
@@ -306,7 +307,7 @@ class TeamService:
                 .first()
             )
             if member is None:
-                raise LookupError("Pengurus tidak ditemukan di bank sampah ini")
+                raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
             if member.is_primary_pengelola:
                 TeamService._audit(bank, current, member, PengurusUtamaChangeLog.Action.REMOVED)
             member.bank_sampah = None

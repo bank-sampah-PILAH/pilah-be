@@ -142,6 +142,26 @@ class TeamPrimaryAdminTests(APITestCase):
         self.owner.refresh_from_db()
         self.assertTrue(self.owner.is_profile_complete)
 
+    def test_admin_cannot_deactivate_a_lead_but_can_deactivate_regular_staff(self) -> None:
+        from types import SimpleNamespace
+
+        from django.core.exceptions import PermissionDenied
+
+        self.owner.is_active = False
+        with self.assertRaisesMessage(PermissionDenied, "Kelola jabatan Pengurus Utama"):
+            self.admin.save_model(
+                self.request, self.owner, SimpleNamespace(changed_data=["is_active"]), True
+            )
+        self.owner.refresh_from_db()
+        self.assertTrue(self.owner.is_active)
+
+        self.member.is_active = False
+        self.admin.save_model(
+            self.request, self.member, SimpleNamespace(changed_data=["is_active"]), True
+        )
+        self.member.refresh_from_db()
+        self.assertFalse(self.member.is_active)
+
     def test_admin_preserves_role_integrity_for_legacy_inconsistent_lead(self) -> None:
         from types import SimpleNamespace
 
