@@ -280,6 +280,7 @@ class BankSampahDetailSerializer(serializers.ModelSerializer[Model]):
             "alamat",
             "kota",
             "status",
+            "is_active",
             "latitude",
             "longitude",
             "foto_logo",

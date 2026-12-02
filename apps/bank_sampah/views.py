@@ -440,6 +440,15 @@ def _joinable_banks() -> QuerySet[BankSampah]:
     )
 
 
+def _discoverable_banks() -> QuerySet[BankSampah]:
+    """Approved banks, including those temporarily inactive, without parent organizations."""
+    return (
+        BankSampah.objects.filter(status=BankSampah.Status.ACTIVE)
+        .exclude(jenis_organisasi=BankSampah.OrganizationType.INDUK)
+        .order_by("nama")
+    )
+
+
 JARAK_MAKSIMAL_KM = 100  # Radius cap: the directory is join-distance, not intercity freight.
 
 
@@ -456,6 +465,7 @@ class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[t
     radius_km = serializers.FloatField(required=False)
     sort = serializers.CharField(required=False)
     include_nearby = serializers.BooleanField(required=False, default=False)
+    include_inactive = serializers.BooleanField(required=False, default=False)
 
     _WILAYAH = {"latitude": (-90, 90), "longitude": (-180, 180)}
 
@@ -513,9 +523,10 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
     permission_classes = [IsAuthenticated]
     serializer_class = BankSampahDirectorySerializer  # type: ignore[assignment]  # DRF stubs type serializer_class too narrowly
     pagination_class = StandardPagination
+    _include_inactive = False
 
     def get_queryset(self) -> QuerySet[BankSampah]:
-        qs = _joinable_banks()
+        qs = _discoverable_banks() if self._include_inactive else _joinable_banks()
         q = (self.request.query_params.get("q") or "").strip()
         # Threshold mirrors JenisSampahViewSet: a single character is noise.
         if len(q) >= 2:
@@ -539,6 +550,7 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
         except serializers.ValidationError as exc:
             return Response({"errors": exc.detail}, status=422)
         params = lokasi.validated_data
+        self._include_inactive = params["include_inactive"]
         if params.get("sort") == "distance" or "radius_km" in params:
             return self._list_dengan_jarak(params)
         # Aplikasi terpasang yang lama membaca daftar polos; amplop hanya
@@ -601,10 +613,10 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
 
 
 class BankSampahDetailView(RetrieveAPIView[BankSampah]):
-    """Detail of one joinable bank: profile, status, layanan, and coordinates.
+    """Detail of one approved bank: profile, status, layanan, and coordinates.
 
-    The lookup goes through the same joinable filter as the directory, so a
-    pending/rejected/induk bank returns 404 instead of leaking its data.
+    Inactive banks require the discovery opt-in. Pending/rejected/induk
+    banks remain excluded, regardless of the option.
     """
 
     permission_classes = [IsAuthenticated]
@@ -612,4 +624,9 @@ class BankSampahDetailView(RetrieveAPIView[BankSampah]):
 
     def get_queryset(self) -> QuerySet[BankSampah]:
         # Prefetch riwayat harga layanan: tanpa ini serialisasi detail query per layanan.
-        return _joinable_banks().prefetch_related("jenis_sampah__riwayat_harga")
+        include_inactive = self.request.query_params.get("include_inactive", "").lower() in {
+            "true",
+            "1",
+        }
+        banks = _discoverable_banks() if include_inactive else _joinable_banks()
+        return banks.prefetch_related("jenis_sampah__riwayat_harga")

@@ -701,6 +701,46 @@ class BankDirectoryLocationSearchTests(APITestCase):
             with self.subTest(why):
                 self.assertNotIn(bank.nama, nama_hadir)
 
+    def test_discovery_can_include_approved_inactive_banks_only(self) -> None:
+        inactive = BankSampah.objects.create(
+            nama="Bank Nonaktif",
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        BankSampah.objects.create(
+            nama="Bank Pending",
+            status=BankSampah.Status.PENDING,
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        BankSampah.objects.create(
+            nama="Bank Ditolak",
+            status=BankSampah.Status.REJECTED,
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        BankSampah.objects.create(
+            nama="Bank Induk",
+            jenis_organisasi=BankSampah.OrganizationType.INDUK,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        self.assertNotIn(inactive.nama, self._names({"q": "Nonaktif"}))
+        self.assertEqual(
+            self._names({"q": "Nonaktif", "include_inactive": "true"}), [inactive.nama]
+        )
+        data = self.client.get(
+            self.url, self._trio(radius_km=5, include_inactive="true", include_nearby="true")
+        ).data
+        names = [row["nama"] for row in data["results"]]
+        self.assertIn(inactive.nama, names)
+        self.assertNotIn("Bank Pending", names)
+        self.assertNotIn("Bank Ditolak", names)
+        self.assertNotIn("Bank Induk", names)
+
 
 class BankDetailTests(APITestCase):
     url = "/api/v1/bank-sampah"
@@ -732,6 +772,18 @@ class BankDetailTests(APITestCase):
     def _detail(self, bank: BankSampah | None = None) -> Mapping[str, Any]:
         url = f"{self.url}/{(bank or self.bank).id}"
         return self.client.get(url).data  # type: ignore[no-any-return]
+
+    def test_detail_inactive_bank_requires_explicit_discovery_option(self) -> None:
+        self.bank.is_active = False
+        self.bank.save(update_fields=["is_active"])
+        url = f"{self.url}/{self.bank.id}"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        response = self.client.get(url, {"include_inactive": "true"})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["is_active"])
+        self.bank.status = BankSampah.Status.PENDING
+        self.bank.save(update_fields=["status"])
+        self.assertEqual(self.client.get(url, {"include_inactive": "true"}).status_code, 404)
 
     def test_detail_returns_profile_status_coords_and_active_layanan(self) -> None:
         data = self._detail()
