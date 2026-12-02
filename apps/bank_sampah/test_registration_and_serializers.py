@@ -493,6 +493,73 @@ class BankDirectoryLocationSearchTests(APITestCase):
         self.assertIn("jarak_km", hasil)
         self.assertEqual(float(hasil["jarak_km"]), 0.0)
 
+    def test_nearby_fallback_separates_and_sorts_banks_outside_radius(self) -> None:
+        data = self.client.get(
+            self.url, self._trio(radius_km=1, sort="distance", include_nearby="true")
+        ).data
+        self.assertEqual(
+            [(row["nama"], row["dalam_radius"]) for row in data["results"]],
+            [("Bank Dekat", True), ("Bank Menengah", False), ("Bank Jauh", False)],
+        )
+
+    def test_nearby_fallback_is_hidden_at_twenty_in_radius(self) -> None:
+        for index in range(19):
+            BankSampah.objects.create(
+                nama=f"Bank Dalam {index:02}",
+                alamat="Jl. A",
+                kota="Depok",
+                latitude=self.dekat.latitude,
+                longitude=self.dekat.longitude,
+            )
+        data = self.client.get(
+            self.url, self._trio(radius_km=1, sort="distance", include_nearby="true", page_size=40)
+        ).data
+        self.assertEqual(data["count"], 20)
+        self.assertTrue(all(row["dalam_radius"] for row in data["results"]))
+
+    def test_nearby_fallback_at_nineteen_and_above_twenty(self) -> None:
+        for index in range(18):
+            BankSampah.objects.create(
+                nama=f"Bank Dalam {index:02}",
+                alamat="Jl. A",
+                kota="Depok",
+                latitude=self.dekat.latitude,
+                longitude=self.dekat.longitude,
+            )
+        query = self._trio(radius_km=1, sort="distance", include_nearby="true", page_size=40)
+        data = self.client.get(self.url, query).data
+        self.assertEqual(sum(row["dalam_radius"] for row in data["results"]), 19)
+        self.assertEqual(sum(not row["dalam_radius"] for row in data["results"]), 2)
+        for index in range(2):
+            BankSampah.objects.create(
+                nama=f"Bank Tambahan {index}",
+                alamat="Jl. A",
+                kota="Depok",
+                latitude=self.dekat.latitude,
+                longitude=self.dekat.longitude,
+            )
+        data = self.client.get(self.url, query).data
+        self.assertEqual(data["count"], 21)
+        self.assertTrue(all(row["dalam_radius"] for row in data["results"]))
+
+    def test_nearby_fallback_without_inside_banks(self) -> None:
+        data = self.client.get(
+            self.url,
+            self._trio(
+                latitude="-6.39",
+                longitude="106.86",
+                radius_km=0.01,
+                sort="distance",
+                include_nearby="true",
+            ),
+        ).data
+        self.assertEqual(len(data["results"]), 3)
+        self.assertTrue(all(not row["dalam_radius"] for row in data["results"]))
+
+    def test_nearby_fallback_requires_location(self) -> None:
+        response = self.client.get(self.url, {"include_nearby": "true"})
+        self.assertEqual(response.status_code, 422)
+
     def test_radius_hides_null_coordinate_banks(self) -> None:
         self.assertIn("Bank Tanpa Koordinat", self._names({"kota": "Depok"}))
         self.assertNotIn("Bank Tanpa Koordinat", self._names(self._trio(radius_km=100)))

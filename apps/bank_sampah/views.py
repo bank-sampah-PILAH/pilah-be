@@ -455,6 +455,7 @@ class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[t
     longitude = serializers.FloatField(required=False)
     radius_km = serializers.FloatField(required=False)
     sort = serializers.CharField(required=False)
+    include_nearby = serializers.BooleanField(required=False, default=False)
 
     _WILAYAH = {"latitude": (-90, 90), "longitude": (-180, 180)}
 
@@ -484,6 +485,8 @@ class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[t
             )
         if attrs.get("sort") == "distance" and "radius_km" not in attrs:
             raise serializers.ValidationError("sort=distance membutuhkan koordinat lengkap")
+        if attrs["include_nearby"] and "radius_km" not in attrs:
+            raise serializers.ValidationError("include_nearby membutuhkan koordinat lengkap")
         return attrs
 
 
@@ -570,8 +573,16 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
             ),
             key=kunci,
         )
-        if "radius_km" in params:
-            kandidat = [(bank, jarak) for bank, jarak in kandidat if jarak <= params["radius_km"]]
+        radius = params["radius_km"]
+        dalam_radius = [(bank, jarak) for bank, jarak in kandidat if jarak <= radius]
+        if params["include_nearby"] and len(dalam_radius) < 20:
+            luar_radius = sorted(
+                ((bank, jarak) for bank, jarak in kandidat if jarak > radius),
+                key=lambda item: (item[1], item[0].nama),
+            )
+            kandidat = dalam_radius + luar_radius[:20]
+        else:
+            kandidat = dalam_radius
         paginator = StandardPagination()
         # Potong dulu, baru serialisasi: halaman 2 tidak mengulang kerja halaman 1.
         # StandardPagination selalu aktif di view ini, jadi hasilnya list;
@@ -582,6 +593,7 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
             {
                 **BankSampahDirectorySerializer(bank, context=konteks).data,
                 "jarak_km": f"{jarak:.2f}",
+                **({"dalam_radius": jarak <= radius} if params["include_nearby"] else {}),
             }
             for bank, jarak in page
         ]
