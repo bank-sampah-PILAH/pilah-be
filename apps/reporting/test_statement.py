@@ -6,14 +6,19 @@ build_statement, including the BalanceService.saldo_at equivalence that pins
 the tie-break rule. HTTP contract lives in apps/nasabah/test_history_pdf_export.py.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from io import BytesIO
+from threading import Barrier, Event, Lock
+from typing import cast
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
+from reportlab.pdfbase.ttfonts import TTFontFace
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
@@ -29,7 +34,7 @@ from api.models import (
     User,
 )
 from apps.ledger.api import saldo_at
-from apps.reporting.render import _tanggal_label, item_berat, render_statement
+from apps.reporting.render import NumberedCanvas, _tanggal_label, item_berat, render_statement
 from apps.reporting.statement import MAX_DISPLAYED_ROWS, StatementPeriodError, build_statement
 from shared_kernel.kalkulasi import bulatkan_rupiah
 
@@ -290,6 +295,47 @@ class NasabahStatementDataTests(TestCase):
             build_statement(self.member, self._request())
         self.assertIn(str(MAX_DISPLAYED_ROWS), str(ctx.exception))
         self.assertIn("periode", str(ctx.exception))
+
+
+class StatementCanvasTests(SimpleTestCase):
+    def test_concurrent_pdf_saves_cannot_overlap_font_subsetting(self) -> None:
+        saves_ready = Barrier(2)
+        active = 0
+        maximum_active = 0
+        active_guard = Lock()
+        hold = Event()
+        make_subset = TTFontFace.makeSubset
+
+        def track_active(face: TTFontFace, subset: list[int]) -> bytes:
+            nonlocal active, maximum_active
+            with active_guard:
+                active += 1
+                maximum_active = max(maximum_active, active)
+            try:
+                hold.wait(timeout=0.1)
+                return cast(bytes, make_subset(face, subset))
+            finally:
+                with active_guard:
+                    active -= 1
+
+        def save_pdf(text: str) -> bytes:
+            stream = BytesIO()
+            canvas = NumberedCanvas(stream)
+            canvas.setFont("Inter", 8)
+            canvas.drawString(40, 40, text)
+            canvas.showPage()
+            saves_ready.wait(timeout=5)
+            canvas.save()
+            return stream.getvalue()
+
+        with (
+            patch.object(TTFontFace, "makeSubset", track_active),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            for content in pool.map(save_pdf, ["Siti", "Nasabah kedua"]):
+                self.assertTrue(content.startswith(b"%PDF-"))
+                self.assertTrue(content.rstrip().endswith(b"%%EOF"))
+        self.assertEqual(maximum_active, 1)
 
 
 class TanggalLabelTests(SimpleTestCase):
