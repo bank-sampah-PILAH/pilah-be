@@ -52,12 +52,15 @@ class BurstTelemetryTests(TestCase):
     def test_unrelated_requests_do_not_wrap_database_calls(self) -> None:
         response = HttpResponse()
         middleware = BurstTelemetryMiddleware(lambda request: response)
+        requests = (
+            RequestFactory().get("/api/v1/nasabah/me/riwayat/export-pdf"),
+            RequestFactory().get("/healthz"),
+            RequestFactory().patch("/api/v1/nasabah/me/beranda"),
+        )
         with (
             patch.object(connection, "execute_wrapper") as wrap,
             self.assertNoLogs("pilah.burst_timing", "INFO"),
         ):
-            self.assertIs(
-                middleware(RequestFactory().get("/api/v1/nasabah/me/riwayat/export-pdf")),
-                response,
-            )
+            for request in requests:
+                self.assertIs(middleware(request), response)
         wrap.assert_not_called()
