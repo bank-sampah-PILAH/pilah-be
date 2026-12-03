@@ -323,7 +323,7 @@ class SetoranEditTests(APITestCase):
 
         self.assertEqual(detail.data["harga_pada_tanggal"], {})
 
-    # --- Celah yang ditemukan mutation testing (23 Nov 2026), lihat 09-optimizing-test-design-celah.md ---
+    # --- Celah yang ditemukan mutation testing (23 Nov 2026) ---
 
     def _nasabah_lain(self, saldo: int) -> Nasabah:
         lain = Nasabah.objects.create(
