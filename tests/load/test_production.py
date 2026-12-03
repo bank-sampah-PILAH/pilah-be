@@ -237,6 +237,26 @@ class ProductionDeploymentTests(unittest.TestCase):
 
 
 class ProductionMetricsTests(unittest.TestCase):
+    def test_monitoring_filters_use_metric_resource_ids_not_proxy_names(self) -> None:
+        filters = production.METRIC_FILTERS
+        sql_filters = [value for key, value in filters.items() if key.startswith("cloud_sql_")]
+        self.assertTrue(sql_filters)
+        for value in sql_filters:
+            self.assertIn('resource.type="cloudsql_database"', value)
+            self.assertIn('resource.labels.project_id="pilah-app"', value)
+            self.assertIn('resource.labels.database_id="pilah-postgres"', value)
+            self.assertIn('resource.labels.region="asia-southeast2"', value)
+            self.assertNotIn(production.INSTANCE, value)
+        self.assertEqual(len(sql_filters), 5)
+        self.assertIn("request_latency/pending", filters["cloud_run_pending_latency"])
+        self.assertIn("request_latency/user_execution", filters["cloud_run_user_execution_latency"])
+
+    def test_monitoring_revision_filter_rejects_filter_syntax(self) -> None:
+        with self.assertRaisesRegex(ValueError, "revision name is invalid"):
+            production.collect_metrics(
+                datetime(2026, 12, 1, tzinfo=timezone.utc), revision='revision" OR true'
+            )
+
     def test_monitoring_page_is_authenticated_and_handles_pagination_parameter(self) -> None:
         response = io.BytesIO(b'{"timeSeries":[]}')
         with patch(
@@ -288,7 +308,9 @@ class ProductionMetricsTests(unittest.TestCase):
             ),
             patch.object(production, "_read_metric_page", side_effect=responses) as read_page,
         ):
-            collected = production.collect_metrics(start, start + timedelta(minutes=5))
+            collected = production.collect_metrics(
+                start, start + timedelta(minutes=5), revision="pilah-be-00001-abc"
+            )
 
         self.assertEqual(collected["status"], "collected")
         metric_rows = collected["metrics"]
@@ -300,6 +322,18 @@ class ProductionMetricsTests(unittest.TestCase):
             all(row["status"] == "no samples returned" for row in list(metric_rows.values())[2:])
         )
         self.assertEqual(read_page.call_count, len(production.METRIC_FILTERS) + 1)
+        cloud_run_filters = [
+            call.args[1]
+            for call in read_page.call_args_list
+            if 'resource.type="cloud_run_revision"' in call.args[1]
+        ]
+        self.assertTrue(cloud_run_filters)
+        self.assertTrue(
+            all(
+                'resource.labels.revision_name="pilah-be-00001-abc"' in value
+                for value in cloud_run_filters
+            )
+        )
         first_call = read_page.call_args_list[1]
         self.assertEqual(first_call.args[-1], "page-2")
 
