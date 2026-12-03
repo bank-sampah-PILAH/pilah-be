@@ -445,12 +445,12 @@ class TeamMemberView(APIView):
     def delete(self, request: Request, pk: uuid.UUID) -> Response:
         try:
             TeamService.remove_member(current_user(request), pk)
-        except PermissionError as exc:
-            return Response({"error": str(exc)}, status=403)
-        except ValueError as exc:
-            return Response({"error": str(exc)}, status=400)
-        except LookupError as exc:
-            return Response({"error": str(exc)}, status=404)
+        except PermissionError:
+            return Response({"error": "Anda tidak memiliki izin untuk menghapus anggota ini."}, status=403)
+        except ValueError:
+            return Response({"error": "Permintaan tidak valid."}, status=400)
+        except LookupError:
+            return Response({"error": "Data tidak ditemukan."}, status=404)
         return Response(status=204)
 
 
