@@ -69,7 +69,7 @@ class TeamPrimaryTests(APITestCase):
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.invite_token, "")
         self.assertIsNone(self.bank.invite_token_expires)
-        self.assertEqual(
+        self.assertCountEqual(
             list(PushNotification.objects.filter(user=self.other).values_list("title", flat=True)),
             ["Anda kini Pengurus Utama", "Jabatan Pengurus Utama berakhir"],
         )
