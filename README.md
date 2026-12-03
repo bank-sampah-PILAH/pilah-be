@@ -410,6 +410,30 @@ Invited pengelola flow:
 5. Invited user joins the active bank sampah and can use operational APIs.
 6. Invited users cannot generate invite links unless they are the primary pengelola.
 
+Multiple Pengurus Utama:
+
+- A Pengurus Utama can promote another active, profile-complete Pengurus or
+  demote another active lead in the same bank with `POST /api/v1/team/promote`
+  or `POST /api/v1/team/demote`, each with `{"id": "<user-uuid>"}`. A lead
+  with an incomplete profile can still be demoted. The response contains the
+  updated `members` list. Self-demotion is not supported.
+- A Pengurus Utama can remove another lead using `DELETE /api/v1/team/<user-uuid>`.
+  Team changes lock the bank and recheck the caller, preserving at least one
+  eligible lead. The legacy `POST /api/v1/team/transfer` still transfers the
+  caller's position. Lead changes are recorded in `pengurus_utama_change_log`.
+  Promotion, demotion, and removal notify the affected member. Demotion,
+  handover, and removal revoke the bank's current invite link.
+- SuperAdmin bank responses include every active lead in `pengelola_utama_list`;
+  the existing `pengelola_utama` field remains available for older clients.
+- Django admin cannot change a lead's bank or lead flag, deactivate an active
+  lead, or delete a lead. It may reactivate a lead or mark an incomplete lead's
+  profile complete to restore access. If a bank has no eligible lead, recovery
+  is not yet exposed in the application; contact an administrator for a
+  controlled, audited data repair.
+- Migration `0047` removes the former one-lead constraint. Rolling it back
+  requires first resolving banks with multiple leads; do not silently remove
+  lead privileges during rollback.
+
 SuperAdmin flow:
 
 1. Login as SuperAdmin or provision an account with the management command.

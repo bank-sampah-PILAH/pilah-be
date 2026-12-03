@@ -150,4 +150,7 @@ class TeamTransferTests(APITestCase):
             response = self._as(self.owner).post(URL, {"id": str(self.other.id)}, format="json")
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.json(), {"error": "Akses ditolak."})
+        self.assertEqual(
+            response.json(),
+            {"error": "Hak Pengurus Utama Anda sudah berubah, muat ulang halaman."},
+        )

@@ -166,6 +166,7 @@ class BankSampahRegistrationSerializer(serializers.Serializer[Any]):
 
 class BankSampahApprovalListSerializer(serializers.ModelSerializer[Model]):
     pengelola_utama = serializers.SerializerMethodField()
+    pengelola_utama_list = serializers.SerializerMethodField()
     foto_kegiatan = serializers.SerializerMethodField()
 
     class Meta:
@@ -180,13 +181,25 @@ class BankSampahApprovalListSerializer(serializers.ModelSerializer[Model]):
             "status",
             "created_at",
             "pengelola_utama",
+            "pengelola_utama_list",
         ]
 
     def get_pengelola_utama(self, obj: Any) -> Any:
-        user = obj.users.filter(is_primary_pengelola=True).first()
+        user = (
+            obj.users.filter(is_primary_pengelola=True, is_active=True)
+            .order_by("nama", "pk")
+            .first()
+        )
         if not user:
             return None
         return {"id": str(user.id), "nama": user.nama, "email": user.email, "no_hp": user.no_hp}
+
+    def get_pengelola_utama_list(self, obj: Any) -> list[dict[str, str]]:
+        users = obj.users.filter(is_primary_pengelola=True, is_active=True).order_by("nama", "pk")
+        return [
+            {"id": str(user.id), "nama": user.nama, "email": user.email, "no_hp": user.no_hp}
+            for user in users
+        ]
 
     def get_foto_kegiatan(self, obj: Any) -> str | None:
         if not obj.foto_kegiatan:

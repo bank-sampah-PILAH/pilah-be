@@ -8,6 +8,7 @@ from apps.bank_sampah.models import (  # noqa: F401
     BankSampahApprovalLog,
     GeocodingRequestSlot,
     PengurusDikeluarkan,
+    PengurusUtamaChangeLog,
 )
 from apps.jadwal.models import JadwalKegiatan  # noqa: F401
 from apps.ledger.models import (  # noqa: F401
@@ -42,6 +43,7 @@ __all__ = [
     "Pengumuman",
     "PengumumanDibaca",
     "PengurusDikeluarkan",
+    "PengurusUtamaChangeLog",
     "PushDelivery",
     "PushNotification",
     "Pencairan",

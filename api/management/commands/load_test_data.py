@@ -34,6 +34,7 @@ from api.models import (
     Pencairan,
     PencairanRevisi,
     PengurusDikeluarkan,
+    PengurusUtamaChangeLog,
     Saldo,
     Transaksi,
     TransaksiRevisi,
@@ -244,6 +245,7 @@ class Command(BaseCommand):
         if action == "cleanup":
             self._guard_payouts_and_drafts(run_id, bank_id, action)
             self.reset_activity(run_id, bank_id)
+            self._cleanup_primary_logs(run_id, bank_id)
         if action == "reset":
             if not BankSampah.objects.filter(pk=bank_id, is_active=True).exists():
                 raise CommandError("Fixture bank is archived; refusing reset")
@@ -379,7 +381,31 @@ class Command(BaseCommand):
             )
 
         current_columns = {field.column for field in User._meta.local_concrete_fields}
-        return User if actual_columns == current_columns else schema_user
+        has_primary_log = (
+            "api",
+            "0047_pengurusutamachangelog_and_more",
+        ) in loader.applied_migrations
+        return User if actual_columns == current_columns and has_primary_log else schema_user
+
+    def _cleanup_primary_logs(self, run_id: str, bank_id: UUID) -> None:
+        """Delete only this run's synthetic audit records, refusing cross-run references."""
+        if ("api", "0047_pengurusutamachangelog_and_more") not in MigrationLoader(
+            connection
+        ).applied_migrations:
+            return
+        user_ids = self.user_ids(run_id)
+        in_bank = PengurusUtamaChangeLog.objects.filter(bank_sampah_id=bank_id)
+        foreign_in_bank = in_bank.exclude(actor_id__in=user_ids, target_id__in=user_ids).exists()
+        fixture_users_elsewhere = (
+            PengurusUtamaChangeLog.objects.filter(
+                Q(actor_id__in=user_ids) | Q(target_id__in=user_ids)
+            )
+            .exclude(bank_sampah_id=bank_id)
+            .exists()
+        )
+        if foreign_in_bank or fixture_users_elsewhere:
+            raise CommandError("Foreign lead audit found in fixture; refusing cleanup")
+        in_bank.filter(actor_id__in=user_ids, target_id__in=user_ids).delete()
 
     def seed(self, run_id: str) -> dict[str, Any]:
         user_model = self._user_model_for_applied_schema()

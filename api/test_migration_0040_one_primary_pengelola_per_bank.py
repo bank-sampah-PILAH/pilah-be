@@ -1,5 +1,5 @@
 from django.core.management import call_command
-from django.db import IntegrityError, connection, transaction
+from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 
@@ -18,7 +18,7 @@ def _migrate(target: list[tuple[str, str]]) -> MigrationExecutor:
     return MigrationExecutor(connection)
 
 
-class OnePrimaryPerBankConstraintTests(TestCase):
+class MultiplePrimariesPerBankTests(TestCase):
     def _bank(self, nama: str) -> BankSampah:
         return BankSampah.objects.create(
             nama=nama, alamat="Depok", kota="Depok", no_hp_pic="+628111111111"
@@ -33,11 +33,13 @@ class OnePrimaryPerBankConstraintTests(TestCase):
             is_primary_pengelola=primary,
         )
 
-    def test_second_primary_in_same_bank_is_rejected(self) -> None:
+    def test_second_primary_in_same_bank_is_allowed(self) -> None:
         bank = self._bank("Bank A")
         self._pengelola("a@example.com", bank, primary=True)
-        with self.assertRaises(IntegrityError), transaction.atomic():
-            self._pengelola("b@example.com", bank, primary=True)
+        self._pengelola("b@example.com", bank, primary=True)
+        self.assertEqual(
+            User.objects.filter(bank_sampah=bank, is_primary_pengelola=True).count(), 2
+        )
 
     def test_many_non_primary_members_are_allowed(self) -> None:
         bank = self._bank("Bank A")

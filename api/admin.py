@@ -3,6 +3,8 @@ from typing import Any
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import AdminUserCreationForm, UserChangeForm
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import HttpRequest
 
 from api.models import (
@@ -46,6 +48,8 @@ class AssignedRolesChangeForm(UserChangeForm):  # type: ignore[type-arg]
 class UserAdmin(BaseUserAdmin):  # type: ignore[type-arg]  # stubs are generic, runtime is not
     add_form = AssignedRolesCreationForm
     form = AssignedRolesChangeForm
+    # Bulk deletion cannot enforce the per-user lead restriction.
+    actions = None
     ordering = ("email",)
     list_display = (
         "email",
@@ -80,6 +84,71 @@ class UserAdmin(BaseUserAdmin):  # type: ignore[type-arg]  # stubs are generic, 
         ("Dates", {"fields": ("last_login", "created_at", "updated_at")}),
     )
     readonly_fields = ("created_at", "updated_at", "last_login")
+
+    def get_readonly_fields(self, request: HttpRequest, obj: User | None = None) -> tuple[str, ...]:
+        fields: tuple[str, ...] = (*self.readonly_fields, "is_primary_pengelola")
+        if obj and obj.is_primary_pengelola:
+            fields += ("bank_sampah",)
+            if obj.is_active:
+                fields += ("is_active",)
+            if obj.is_profile_complete:
+                fields += ("is_profile_complete",)
+        return fields
+
+    @staticmethod
+    def _guard_primary_changes(current: User, obj: User, changed: set[str]) -> None:
+        if not current.is_primary_pengelola:
+            return
+        if "bank_sampah" in changed or ("is_active" in changed and not obj.is_active):
+            raise PermissionDenied("Kelola jabatan Pengurus Utama melalui halaman tim.")
+        if "is_profile_complete" in changed and not obj.is_profile_complete:
+            raise PermissionDenied("Profil Pengurus Utama tidak dapat dinonaktifkan.")
+
+    def save_model(self, request: HttpRequest, obj: User, form: Any, change: bool) -> None:
+        if not change:
+            super().save_model(request, obj, form, change)
+            return
+        with transaction.atomic():
+            snapshot = User.objects.get(pk=obj.pk)
+            if snapshot.bank_sampah_id:
+                BankSampah.objects.select_for_update().get(pk=snapshot.bank_sampah_id)
+            current = User.objects.select_for_update().get(pk=obj.pk)
+            if snapshot.bank_sampah_id != current.bank_sampah_id:
+                raise PermissionDenied("Data tim berubah. Muat ulang halaman dan coba lagi.")
+            changed = set(form.changed_data)
+            self._guard_primary_changes(current, obj, changed)
+            # A concurrent promotion must not be silently lost by this stale form.
+            obj.is_primary_pengelola = current.is_primary_pengelola
+            # The admin form does not expose roles. Preserve current assignments,
+            # adding a newly selected primary role without dropping PENGELOLA.
+            obj.roles = list(current.roles)
+            if obj.role not in obj.roles:
+                obj.roles.append(obj.role)
+            if current.is_primary_pengelola and User.Role.PENGELOLA not in obj.roles:
+                raise PermissionDenied("Pengurus Utama harus memiliki peran Pengurus.")
+            if "bank_sampah" not in changed:
+                obj.bank_sampah_id = current.bank_sampah_id
+            if "is_active" not in changed:
+                obj.is_active = current.is_active
+            if "is_profile_complete" not in changed:
+                obj.is_profile_complete = current.is_profile_complete
+            super().save_model(request, obj, form, change)
+
+    def has_delete_permission(self, request: HttpRequest, obj: User | None = None) -> bool:
+        if obj and obj.is_primary_pengelola:
+            return False
+        return bool(super().has_delete_permission(request, obj))
+
+    def delete_model(self, request: HttpRequest, obj: User) -> None:
+        with transaction.atomic():
+            snapshot = User.objects.get(pk=obj.pk)
+            if snapshot.bank_sampah_id:
+                BankSampah.objects.select_for_update().get(pk=snapshot.bank_sampah_id)
+            current = User.objects.select_for_update().get(pk=obj.pk)
+            if current.bank_sampah_id != snapshot.bank_sampah_id or current.is_primary_pengelola:
+                raise PermissionDenied("Pengurus Utama tidak dapat dihapus melalui admin.")
+            super().delete_model(request, current)
+
     add_fieldsets = (
         (
             None,

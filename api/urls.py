@@ -34,7 +34,9 @@ from apps.bank_sampah.views import (
     RegisterBankSampahView,
     ResolveKoordinatView,
     SuperAdminBankSampahViewSet,
+    TeamDemoteView,
     TeamMemberView,
+    TeamPrimaryChangeView,
     TeamTransferView,
     TeamView,
 )
@@ -165,6 +167,8 @@ urlpatterns = [
     path("team", TeamView.as_view(), name="team"),
     path("team/<uuid:pk>", TeamMemberView.as_view(), name="team-member"),
     path("team/transfer", TeamTransferView.as_view(), name="team-transfer"),
+    path("team/promote", TeamPrimaryChangeView.as_view(), name="team-promote"),
+    path("team/demote", TeamDemoteView.as_view(), name="team-demote"),
     path("team/invite", GenerateInviteView.as_view(), name="team-invite"),
     path("nasabah/me", NasabahSelfView.as_view(), name="nasabah-me"),
     path("nasabah/<uuid:pk>/saldo", SaldoView.as_view(), name="nasabah-saldo"),
