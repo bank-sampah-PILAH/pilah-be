@@ -187,7 +187,8 @@ class Command(BaseCommand):
         banks = Command._create_banks(group, label, now)
         users = Command._create_users(group, label, credentials, banks)
         memberships = Command._create_memberships(group, banks, users)
-        waste = Command._create_services(group, label, now, banks, users)
+        waste = Command._create_waste(group, now, banks, users)
+        Command._create_schedules(group, label, now, banks, users)
         Command._create_transactions(group, now, banks, users, memberships, waste)
 
     @staticmethod
@@ -359,8 +360,8 @@ class Command(BaseCommand):
         return memberships
 
     @staticmethod
-    def _create_services(
-        group: str, label: str, now: datetime, banks: dict[str, BankSampah], users: dict[str, User]
+    def _create_waste(
+        group: str, now: datetime, banks: dict[str, BankSampah], users: dict[str, User]
     ) -> dict[tuple[str, str], JenisSampah]:
         waste = {}
         waste_types: dict[str, list[tuple[str, int | None]]] = {
@@ -385,6 +386,12 @@ class Command(BaseCommand):
                         oleh=users["P1" if bank_code == "A" else "P2"],
                     )
                 waste[(bank_code, name)] = item
+        return waste
+
+    @staticmethod
+    def _create_schedules(
+        group: str, label: str, now: datetime, banks: dict[str, BankSampah], users: dict[str, User]
+    ) -> None:
         for bank_code, count in [("A", 2), ("B", 1)]:
             for index in range(count):
                 starts = now + timedelta(days=7 + index, hours=index)
@@ -403,17 +410,9 @@ class Command(BaseCommand):
                     keterangan="Jadwal penimbangan UAT",
                     status=JadwalKegiatan.Status.DITERBITKAN,
                 )
-        return waste
 
     @staticmethod
-    def _create_transactions(
-        group: str,
-        now: datetime,
-        banks: dict[str, BankSampah],
-        users: dict[str, User],
-        memberships: dict[tuple[str, str], Nasabah],
-        waste: dict[tuple[str, str], JenisSampah],
-    ) -> None:
+    def _transaction_specs() -> list[tuple[str, str, int, str]]:
         tx_specs = [
             (f"R{i:02d}", bank, 2 if bank == "A" else 1, "P3" if bank == "A" else "P2")
             for i in range(1, 11)
@@ -424,28 +423,42 @@ class Command(BaseCommand):
             (code, "A" if code in ("M1", "M2") else "B", 1, "P1" if code in ("M1", "M2") else "P2")
             for code in ("M1", "M2", "M3", "M4")
         ]
-        for code, bank_code, count, manager in tx_specs:
+        return tx_specs
+
+    @staticmethod
+    def _deposit_values(
+        code: str, bank_code: str, index: int, now: datetime
+    ) -> tuple[Decimal, datetime]:
+        weight = Decimal("2.000") + index
+        offset = 5 - index - (bank_code == "B")
+        if code.startswith("R"):
+            weight += Decimal(int(code[1:])) / 10
+            offset += 2 * int(code[1:])
+        return weight, now - timedelta(days=offset)
+
+    @staticmethod
+    def _create_transactions(
+        group: str,
+        now: datetime,
+        banks: dict[str, BankSampah],
+        users: dict[str, User],
+        memberships: dict[tuple[str, str], Nasabah],
+        waste: dict[tuple[str, str], JenisSampah],
+    ) -> None:
+        for code, bank_code, count, manager in Command._transaction_specs():
             member = memberships[(code, bank_code)]
             item = waste[(bank_code, "PET")]
             unit_price = Decimal(4000 if bank_code == "A" else 5000)
             total = Decimal(0)
             for index in range(count):
-                weight = Decimal("2.000") + index
-                if code.startswith("R"):
-                    weight += Decimal(int(code[1:])) / 10
+                weight, transaction_date = Command._deposit_values(code, bank_code, index, now)
                 subtotal = unit_price * weight
                 tx = Transaksi.objects.create(
                     id=uid(group, "transaction", code, bank_code, str(index)),
                     nasabah=member,
                     bank_sampah=banks[bank_code],
                     dicatat_oleh=users[manager],
-                    tanggal=now
-                    - timedelta(
-                        days=5
-                        - index
-                        - (bank_code == "B")
-                        + (2 * int(code[1:]) if code.startswith("R") else 0)
-                    ),
+                    tanggal=transaction_date,
                     total_nilai=subtotal,
                     catatan="Setoran UAT",
                 )
