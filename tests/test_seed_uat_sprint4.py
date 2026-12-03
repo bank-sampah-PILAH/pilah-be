@@ -1,21 +1,32 @@
+import csv
 from collections import Counter
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from unittest.mock import patch
 
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import IntegrityError
 from django.test import TestCase, override_settings
 
-from api.management.commands.seed_uat_sprint4 import read_credentials, uid
+from api.management.commands.seed_uat_sprint4 import (
+    STAGING_CONFIRMATION,
+    Command,
+    create_credentials,
+    read_credentials,
+    uid,
+)
 from api.models import BankSampah, JadwalKegiatan, Nasabah, Pencairan, Saldo, Transaksi, User
 from apps.authentication.services import AuthService
 
 
 @override_settings(
-    DEBUG=True,
-    PILAH_ENVIRONMENT="local",
+    DEBUG=False,
+    PILAH_ENVIRONMENT="staging",
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
 )
 class Sprint4SeedTests(TestCase):
@@ -32,7 +43,12 @@ class Sprint4SeedTests(TestCase):
 
     def seed(self, **kwargs: Any) -> None:
         call_command(
-            "seed_uat_sprint4", credentials_file=self.credentials, stdout=StringIO(), **kwargs
+            "seed_uat_sprint4",
+            credentials_file=self.credentials,
+            environment="staging",
+            confirm=STAGING_CONFIRMATION,
+            stdout=StringIO(),
+            **kwargs,
         )
 
     def test_group_conditions_and_password_login(self) -> None:
@@ -120,7 +136,7 @@ class Sprint4SeedTests(TestCase):
         user = User.objects.get(pk=uid("U", "user", "R01"))
         user.nama = "Changed by UAT"
         user.save(update_fields=["nama"])
-        with self.assertRaises(CommandError):
+        with self.assertRaisesMessage(CommandError, "A UAT fixture or email already exists"):
             self.seed()
         user.refresh_from_db()
         self.assertEqual(user.nama, "Changed by UAT")
@@ -129,7 +145,7 @@ class Sprint4SeedTests(TestCase):
     def test_collision_rolls_back(self) -> None:
         email, _ = read_credentials(self.credentials)["U-R01"]
         User.objects.create_user(email=email, password="unrelated-secure-password", nama="Existing")
-        with self.assertRaises(CommandError):
+        with self.assertRaisesMessage(CommandError, "A UAT fixture or email already exists"):
             self.seed()
         self.assertEqual(User.objects.count(), 1)
         self.assertFalse(BankSampah.objects.exists())
@@ -140,14 +156,14 @@ class Sprint4SeedTests(TestCase):
             email=email, password="unrelated-secure-password", nama="Existing"
         )
         User.objects.filter(pk=existing.pk).update(email=email.upper())
-        with self.assertRaises(CommandError):
+        with self.assertRaisesMessage(CommandError, "A UAT fixture or email already exists"):
             self.seed()
         self.assertEqual(User.objects.count(), 1)
         self.assertFalse(BankSampah.objects.exists())
 
     @override_settings(PILAH_ENVIRONMENT="production")
     def test_never_seeds_production(self) -> None:
-        with self.assertRaises(CommandError):
+        with self.assertRaisesMessage(CommandError, "UAT fixtures are forbidden in production"):
             self.seed()
         self.assertFalse(User.objects.exists())
 
@@ -160,3 +176,70 @@ class Sprint4SeedTests(TestCase):
                 generate_credentials_only=True,
                 stdout=StringIO(),
             )
+
+    def test_environment_guards(self) -> None:
+        with self.assertRaisesMessage(CommandError, "Staging requires"):
+            Command._validate_environment("staging", "")
+        with self.assertRaisesMessage(CommandError, "Local UAT fixtures require"):
+            Command._validate_environment("local", "")
+        with override_settings(DEBUG=True, PILAH_ENVIRONMENT="local"):
+            with patch.dict(
+                settings.DATABASES["default"], {"ENGINE": "django.db.backends.postgresql"}
+            ):
+                with self.assertRaisesMessage(CommandError, "Local UAT fixtures require"):
+                    Command._validate_environment("local", "")
+            with patch.dict(
+                settings.DATABASES["default"], {"ENGINE": "django.db.backends.sqlite3"}
+            ):
+                Command._validate_environment("local", "")
+
+    def test_invalid_credentials_are_rejected(self) -> None:
+        original = self.credentials.read_text(encoding="utf-8")
+        rows = list(csv.reader(original.splitlines(), delimiter="\t"))
+        variants = (
+            ("bad\theader\n", "TSV columns"),
+            (original.replace(rows[1][0], "U-UNKNOWN", 1), "Credential codes"),
+            (original.replace(rows[2][1], rows[1][1], 1), "distinct email"),
+            ("\n".join(original.splitlines()[:-1]) + "\n", "exactly the 76"),
+        )
+        for contents, error in variants:
+            with self.subTest(error=error):
+                self.credentials.write_text(contents, encoding="utf-8")
+                with self.assertRaisesMessage(CommandError, error):
+                    read_credentials(self.credentials)
+        self.credentials.write_text(original, encoding="utf-8")
+        with patch(
+            "api.management.commands.seed_uat_sprint4.validate_password",
+            side_effect=ValidationError("invalid"),
+        ):
+            with self.assertRaisesMessage(CommandError, "does not meet the password policy"):
+                read_credentials(self.credentials)
+        self.credentials.chmod(0o644)
+        with self.assertRaisesMessage(CommandError, "must be private"):
+            read_credentials(self.credentials)
+        with self.assertRaisesMessage(CommandError, "Cannot read credential file"):
+            read_credentials(self.credentials.parent / "missing")
+
+    def test_credential_generation_retries_invalid_password(self) -> None:
+        path = self.credentials.parent / "retry.txt"
+        with (
+            patch(
+                "api.management.commands.seed_uat_sprint4.secrets.randbelow", side_effect=range(77)
+            ),
+            patch(
+                "api.management.commands.seed_uat_sprint4.validate_password",
+                side_effect=[ValidationError("invalid")] + [None] * 76,
+            ),
+        ):
+            create_credentials(path)
+        self.assertEqual(len(read_credentials(path)), 76)
+
+    def test_integrity_conflict_is_reported_and_rolled_back(self) -> None:
+        def fail_after_write(*args: Any) -> None:
+            User.objects.create_user(email="partial@example.test", password="test-password")
+            raise IntegrityError("conflict")
+
+        with patch.object(Command, "_seed_group", side_effect=fail_after_write):
+            with self.assertRaisesMessage(CommandError, "Fixture conflict; no UAT data was saved"):
+                self.seed()
+        self.assertFalse(User.objects.exists())
