@@ -452,7 +452,13 @@ def _discoverable_banks() -> QuerySet[BankSampah]:
 JARAK_MAKSIMAL_KM = 100  # Radius cap: the directory is join-distance, not intercity freight.
 
 
-class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[type-arg]  # stubs are generic, runtime is not
+class BankSampahDiscoveryQuerySerializer(serializers.Serializer):  # type: ignore[type-arg]
+    """Shared discovery opt-in for directory and detail requests."""
+
+    include_inactive = serializers.BooleanField(required=False, default=False)
+
+
+class BankSampahLokasiQuerySerializer(BankSampahDiscoveryQuerySerializer):
     """Validates the coordinate trio of the directory list (PIL-314).
 
     All-or-nothing: half a coordinate pair pinpoints nothing, so any
@@ -465,7 +471,6 @@ class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[t
     radius_km = serializers.FloatField(required=False)
     sort = serializers.CharField(required=False)
     include_nearby = serializers.BooleanField(required=False, default=False)
-    include_inactive = serializers.BooleanField(required=False, default=False)
 
     _WILAYAH = {"latitude": (-90, 90), "longitude": (-180, 180)}
 
@@ -524,6 +529,9 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
     serializer_class = BankSampahDirectorySerializer  # type: ignore[assignment]  # DRF stubs type serializer_class too narrowly
     pagination_class = StandardPagination
     _include_inactive = False
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        return {**super().get_serializer_context(), "include_inactive": self._include_inactive}
 
     def get_queryset(self) -> QuerySet[BankSampah]:
         qs = _discoverable_banks() if self._include_inactive else _joinable_banks()
@@ -621,12 +629,18 @@ class BankSampahDetailView(RetrieveAPIView[BankSampah]):
 
     permission_classes = [IsAuthenticated]
     serializer_class = BankSampahDetailSerializer  # type: ignore[assignment]  # DRF stubs type serializer_class too narrowly
+    _include_inactive = False
+
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        discovery = BankSampahDiscoveryQuerySerializer(data=request.query_params)
+        try:
+            discovery.is_valid(raise_exception=True)
+        except serializers.ValidationError as exc:
+            return Response({"errors": exc.detail}, status=422)
+        self._include_inactive = discovery.validated_data["include_inactive"]
+        return super().retrieve(request, *args, **kwargs)
 
     def get_queryset(self) -> QuerySet[BankSampah]:
         # Prefetch riwayat harga layanan: tanpa ini serialisasi detail query per layanan.
-        include_inactive = self.request.query_params.get("include_inactive", "").lower() in {
-            "true",
-            "1",
-        }
-        banks = _discoverable_banks() if include_inactive else _joinable_banks()
+        banks = _discoverable_banks() if self._include_inactive else _joinable_banks()
         return banks.prefetch_related("jenis_sampah__riwayat_harga")

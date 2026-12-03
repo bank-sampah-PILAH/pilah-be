@@ -741,6 +741,29 @@ class BankDirectoryLocationSearchTests(APITestCase):
         self.assertNotIn("Bank Ditolak", names)
         self.assertNotIn("Bank Induk", names)
 
+    def test_discovery_lists_include_activity_status_in_each_response_shape(self) -> None:
+        inactive = BankSampah.objects.create(
+            nama="Bank Nonaktif",
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        cases: list[dict[str, Any]] = [
+            {"include_inactive": "true"},
+            {"include_inactive": "true", "page_size": 50},
+            self._trio(radius_km=5, include_inactive="true"),
+        ]
+        for params in cases:
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+                self.assertEqual(response.status_code, 200)
+                rows = (
+                    response.data["results"] if isinstance(response.data, dict) else response.data
+                )
+                by_id = {row["id"]: row for row in rows}
+                self.assertFalse(by_id[str(inactive.id)]["is_active"])
+                self.assertTrue(by_id[str(self.dekat.id)]["is_active"])
+
 
 class BankDetailTests(APITestCase):
     url = "/api/v1/bank-sampah"
@@ -784,6 +807,31 @@ class BankDetailTests(APITestCase):
         self.bank.status = BankSampah.Status.PENDING
         self.bank.save(update_fields=["status"])
         self.assertEqual(self.client.get(url, {"include_inactive": "true"}).status_code, 404)
+
+    def test_list_and_detail_parse_the_discovery_option_consistently(self) -> None:
+        self.bank.is_active = False
+        self.bank.save(update_fields=["is_active"])
+        detail_url = f"{self.url}/{self.bank.id}"
+        for option in ("true", "1", "yes", "on", "t"):
+            with self.subTest(option=option):
+                query = {"include_inactive": option}
+                listing = self.client.get(self.url, query)
+                self.assertIn(str(self.bank.id), [row["id"] for row in listing.data])
+                response = self.client.get(detail_url, query)
+                self.assertEqual(response.status_code, 200)
+                self.assertFalse(response.data["is_active"])
+        for option in ("false", "0", "no", "off", "f"):
+            with self.subTest(option=option):
+                query = {"include_inactive": option}
+                listing = self.client.get(self.url, query)
+                self.assertNotIn(str(self.bank.id), [row["id"] for row in listing.data])
+                self.assertEqual(self.client.get(detail_url, query).status_code, 404)
+        self.assertEqual(
+            self.client.get(self.url, {"include_inactive": "invalid"}).status_code, 422
+        )
+        self.assertEqual(
+            self.client.get(detail_url, {"include_inactive": "invalid"}).status_code, 422
+        )
 
     def test_detail_returns_profile_status_coords_and_active_layanan(self) -> None:
         data = self._detail()
