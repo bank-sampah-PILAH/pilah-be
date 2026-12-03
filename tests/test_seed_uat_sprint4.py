@@ -14,6 +14,7 @@ from django.db import IntegrityError
 from django.test import TestCase, override_settings
 
 from api.management.commands.seed_uat_sprint4 import (
+    PRODUCTION_CONFIRMATION,
     STAGING_CONFIRMATION,
     Command,
     create_credentials,
@@ -163,10 +164,26 @@ class Sprint4SeedTests(TestCase):
         self.assertFalse(BankSampah.objects.exists())
 
     @override_settings(PILAH_ENVIRONMENT="production")
-    def test_never_seeds_production(self) -> None:
-        with self.assertRaisesMessage(CommandError, "UAT fixtures are forbidden in production"):
+    def test_production_requires_explicit_target_and_confirmation(self) -> None:
+        with self.assertRaisesMessage(CommandError, "Staging requires"):
             self.seed()
+        options = {
+            "credentials_file": self.credentials,
+            "environment": "production",
+            "stdout": StringIO(),
+        }
+        with self.assertRaisesMessage(CommandError, "Production requires"):
+            call_command("seed_uat_sprint4", **options)
+        call_command("seed_uat_sprint4", confirm=PRODUCTION_CONFIRMATION, dry_run=True, **options)
         self.assertFalse(User.objects.exists())
+        self.assertFalse(BankSampah.objects.exists())
+        call_command("seed_uat_sprint4", confirm=PRODUCTION_CONFIRMATION, **options)
+        self.assertEqual(User.objects.count(), 76)
+        self.assertEqual(BankSampah.objects.count(), 8)
+
+    def test_production_confirmation_cannot_seed_staging(self) -> None:
+        with self.assertRaisesMessage(CommandError, "Production requires"):
+            Command._validate_environment("production", PRODUCTION_CONFIRMATION)
 
     def test_credentials_private_and_not_overwritten(self) -> None:
         self.assertEqual(self.credentials.stat().st_mode & 0o777, 0o600)
