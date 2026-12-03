@@ -130,6 +130,54 @@ class LoadTestDataTests(TransactionTestCase):
             finally:
                 MigrationExecutor(db_connection).migrate(latest)
 
+    def test_seed_supports_applied_user_schema_with_roles_field(self) -> None:
+        with TemporaryDirectory() as folder:
+            manifest = Path(folder) / "accounts.json"
+            schema_fields = (
+                MigrationExecutor(db_connection)
+                .loader.project_state(nodes=[("api", "0042_user_roles")])
+                .apps.get_model("api", "User")
+                ._meta.local_concrete_fields
+            )
+
+            class MigratedUser:
+                _meta = SimpleNamespace(
+                    db_table=User._meta.db_table,
+                    local_concrete_fields=schema_fields,
+                )
+
+                def __init__(self, **data: Any) -> None:
+                    self.__dict__.update(data)
+
+            loader = MagicMock(applied_migrations={("api", "0042_user_roles")})
+            loader.project_state.return_value.apps.get_model.return_value = MigratedUser
+            queryset = MagicMock()
+            queryset.bulk_create.side_effect = RuntimeError("stop after user bulk-create")
+            columns = [SimpleNamespace(name=field.column) for field in schema_fields]
+
+            with (
+                patch(
+                    "api.management.commands.load_test_data.MigrationLoader",
+                    return_value=loader,
+                ),
+                patch(
+                    "api.management.commands.load_test_data.connection.introspection.get_table_description",
+                    return_value=columns,
+                ),
+                patch("api.management.commands.load_test_data.QuerySet", return_value=queryset),
+                self.assertRaisesMessage(RuntimeError, "stop after user bulk-create"),
+            ):
+                self.command("seed", manifest=manifest, profile="minimal")
+
+            users = queryset.bulk_create.call_args.args[0]
+            self.assertEqual(queryset.bulk_create.call_args.kwargs["batch_size"], 500)
+            self.assertEqual(len(users), 30)
+            self.assertEqual(users[0].roles, [User.Role.PENGELOLA])
+            self.assertEqual(users[-1].roles, [User.Role.NASABAH])
+            self.assertFalse(manifest.exists())
+
+        self.assertEqual(BankSampah.objects.count(), 0)
+
     def test_seed_rejects_database_without_applied_migrations(self) -> None:
         loader = MagicMock(applied_migrations=set())
         with TemporaryDirectory() as folder:
