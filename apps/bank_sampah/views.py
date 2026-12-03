@@ -38,9 +38,11 @@ from apps.bank_sampah.serializers import (
     TeamTransferSerializer,
 )
 from apps.bank_sampah.services import (
+    SELF_REMOVAL_MESSAGE,
     ApprovalService,
     BankOnboardingService,
     IncompleteTeamProfile,
+    SelfRemovalNotAllowed,
     TeamRoleChanged,
     TeamService,
 )
@@ -449,6 +451,8 @@ class TeamMemberView(APIView):
             return Response(
                 {"error": "Anda tidak memiliki izin untuk menghapus anggota ini."}, status=403
             )
+        except SelfRemovalNotAllowed:
+            return Response({"error": SELF_REMOVAL_MESSAGE}, status=400)
         except ValueError:
             return Response({"error": "Permintaan tidak valid."}, status=400)
         except LookupError:
