@@ -446,7 +446,9 @@ class TeamMemberView(APIView):
         try:
             TeamService.remove_member(current_user(request), pk)
         except PermissionError:
-            return Response({"error": "Anda tidak memiliki izin untuk menghapus anggota ini."}, status=403)
+            return Response(
+                {"error": "Anda tidak memiliki izin untuk menghapus anggota ini."}, status=403
+            )
         except ValueError:
             return Response({"error": "Permintaan tidak valid."}, status=400)
         except LookupError:
