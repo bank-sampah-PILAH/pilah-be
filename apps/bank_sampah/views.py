@@ -440,10 +440,25 @@ def _joinable_banks() -> QuerySet[BankSampah]:
     )
 
 
+def _discoverable_banks() -> QuerySet[BankSampah]:
+    """Approved banks, including those temporarily inactive, without parent organizations."""
+    return (
+        BankSampah.objects.filter(status=BankSampah.Status.ACTIVE)
+        .exclude(jenis_organisasi=BankSampah.OrganizationType.INDUK)
+        .order_by("nama")
+    )
+
+
 JARAK_MAKSIMAL_KM = 100  # Radius cap: the directory is join-distance, not intercity freight.
 
 
-class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[type-arg]  # stubs are generic, runtime is not
+class BankSampahDiscoveryQuerySerializer(serializers.Serializer):  # type: ignore[type-arg]
+    """Shared discovery opt-in for directory and detail requests."""
+
+    include_inactive = serializers.BooleanField(required=False, default=False)
+
+
+class BankSampahLokasiQuerySerializer(BankSampahDiscoveryQuerySerializer):
     """Validates the coordinate trio of the directory list (PIL-314).
 
     All-or-nothing: half a coordinate pair pinpoints nothing, so any
@@ -455,6 +470,7 @@ class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[t
     longitude = serializers.FloatField(required=False)
     radius_km = serializers.FloatField(required=False)
     sort = serializers.CharField(required=False)
+    include_nearby = serializers.BooleanField(required=False, default=False)
 
     _WILAYAH = {"latitude": (-90, 90), "longitude": (-180, 180)}
 
@@ -484,6 +500,8 @@ class BankSampahLokasiQuerySerializer(serializers.Serializer):  # type: ignore[t
             )
         if attrs.get("sort") == "distance" and "radius_km" not in attrs:
             raise serializers.ValidationError("sort=distance membutuhkan koordinat lengkap")
+        if attrs["include_nearby"] and "radius_km" not in attrs:
+            raise serializers.ValidationError("include_nearby membutuhkan koordinat lengkap")
         return attrs
 
 
@@ -510,9 +528,13 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
     permission_classes = [IsAuthenticated]
     serializer_class = BankSampahDirectorySerializer  # type: ignore[assignment]  # DRF stubs type serializer_class too narrowly
     pagination_class = StandardPagination
+    _include_inactive = False
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        return {**super().get_serializer_context(), "include_inactive": self._include_inactive}
 
     def get_queryset(self) -> QuerySet[BankSampah]:
-        qs = _joinable_banks()
+        qs = _discoverable_banks() if self._include_inactive else _joinable_banks()
         q = (self.request.query_params.get("q") or "").strip()
         # Threshold mirrors JenisSampahViewSet: a single character is noise.
         if len(q) >= 2:
@@ -536,6 +558,7 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
         except serializers.ValidationError as exc:
             return Response({"errors": exc.detail}, status=422)
         params = lokasi.validated_data
+        self._include_inactive = params["include_inactive"]
         if params.get("sort") == "distance" or "radius_km" in params:
             return self._list_dengan_jarak(params)
         # Aplikasi terpasang yang lama membaca daftar polos; amplop hanya
@@ -570,8 +593,16 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
             ),
             key=kunci,
         )
-        if "radius_km" in params:
-            kandidat = [(bank, jarak) for bank, jarak in kandidat if jarak <= params["radius_km"]]
+        radius = params["radius_km"]
+        dalam_radius = [(bank, jarak) for bank, jarak in kandidat if jarak <= radius]
+        if params["include_nearby"] and len(dalam_radius) < 20:
+            luar_radius = sorted(
+                ((bank, jarak) for bank, jarak in kandidat if jarak > radius),
+                key=lambda item: (item[1], item[0].nama),
+            )
+            kandidat = dalam_radius + luar_radius[:20]
+        else:
+            kandidat = dalam_radius
         paginator = StandardPagination()
         # Potong dulu, baru serialisasi: halaman 2 tidak mengulang kerja halaman 1.
         # StandardPagination selalu aktif di view ini, jadi hasilnya list;
@@ -582,6 +613,7 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
             {
                 **BankSampahDirectorySerializer(bank, context=konteks).data,
                 "jarak_km": f"{jarak:.2f}",
+                **({"dalam_radius": jarak <= radius} if params["include_nearby"] else {}),
             }
             for bank, jarak in page
         ]
@@ -589,15 +621,26 @@ class BankSampahDirectoryView(ListAPIView[BankSampah]):
 
 
 class BankSampahDetailView(RetrieveAPIView[BankSampah]):
-    """Detail of one joinable bank: profile, status, layanan, and coordinates.
+    """Detail of one approved bank: profile, status, layanan, and coordinates.
 
-    The lookup goes through the same joinable filter as the directory, so a
-    pending/rejected/induk bank returns 404 instead of leaking its data.
+    Inactive banks require the discovery opt-in. Pending/rejected/induk
+    banks remain excluded, regardless of the option.
     """
 
     permission_classes = [IsAuthenticated]
     serializer_class = BankSampahDetailSerializer  # type: ignore[assignment]  # DRF stubs type serializer_class too narrowly
+    _include_inactive = False
+
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        discovery = BankSampahDiscoveryQuerySerializer(data=request.query_params)
+        try:
+            discovery.is_valid(raise_exception=True)
+        except serializers.ValidationError as exc:
+            return Response({"errors": exc.detail}, status=422)
+        self._include_inactive = discovery.validated_data["include_inactive"]
+        return super().retrieve(request, *args, **kwargs)
 
     def get_queryset(self) -> QuerySet[BankSampah]:
         # Prefetch riwayat harga layanan: tanpa ini serialisasi detail query per layanan.
-        return _joinable_banks().prefetch_related("jenis_sampah__riwayat_harga")
+        banks = _discoverable_banks() if self._include_inactive else _joinable_banks()
+        return banks.prefetch_related("jenis_sampah__riwayat_harga")

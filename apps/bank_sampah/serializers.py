@@ -260,7 +260,13 @@ class BankSampahDirectorySerializer(serializers.ModelSerializer[Model]):
 
     class Meta:
         model = BankSampah
-        fields = ["id", "nama", "alamat", "kota", "latitude", "longitude", "foto_logo"]
+        fields = ["id", "nama", "alamat", "kota", "is_active", "latitude", "longitude", "foto_logo"]
+
+    def get_fields(self) -> dict[str, Any]:
+        fields = super().get_fields()
+        if not self.context.get("include_inactive", False):
+            fields.pop("is_active")
+        return fields
 
 
 class BankSampahDetailSerializer(serializers.ModelSerializer[Model]):
@@ -280,6 +286,7 @@ class BankSampahDetailSerializer(serializers.ModelSerializer[Model]):
             "alamat",
             "kota",
             "status",
+            "is_active",
             "latitude",
             "longitude",
             "foto_logo",

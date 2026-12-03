@@ -493,6 +493,73 @@ class BankDirectoryLocationSearchTests(APITestCase):
         self.assertIn("jarak_km", hasil)
         self.assertEqual(float(hasil["jarak_km"]), 0.0)
 
+    def test_nearby_fallback_separates_and_sorts_banks_outside_radius(self) -> None:
+        data = self.client.get(
+            self.url, self._trio(radius_km=1, sort="distance", include_nearby="true")
+        ).data
+        self.assertEqual(
+            [(row["nama"], row["dalam_radius"]) for row in data["results"]],
+            [("Bank Dekat", True), ("Bank Menengah", False), ("Bank Jauh", False)],
+        )
+
+    def test_nearby_fallback_is_hidden_at_twenty_in_radius(self) -> None:
+        for index in range(19):
+            BankSampah.objects.create(
+                nama=f"Bank Dalam {index:02}",
+                alamat="Jl. A",
+                kota="Depok",
+                latitude=self.dekat.latitude,
+                longitude=self.dekat.longitude,
+            )
+        data = self.client.get(
+            self.url, self._trio(radius_km=1, sort="distance", include_nearby="true", page_size=40)
+        ).data
+        self.assertEqual(data["count"], 20)
+        self.assertTrue(all(row["dalam_radius"] for row in data["results"]))
+
+    def test_nearby_fallback_at_nineteen_and_above_twenty(self) -> None:
+        for index in range(18):
+            BankSampah.objects.create(
+                nama=f"Bank Dalam {index:02}",
+                alamat="Jl. A",
+                kota="Depok",
+                latitude=self.dekat.latitude,
+                longitude=self.dekat.longitude,
+            )
+        query = self._trio(radius_km=1, sort="distance", include_nearby="true", page_size=40)
+        data = self.client.get(self.url, query).data
+        self.assertEqual(sum(row["dalam_radius"] for row in data["results"]), 19)
+        self.assertEqual(sum(not row["dalam_radius"] for row in data["results"]), 2)
+        for index in range(2):
+            BankSampah.objects.create(
+                nama=f"Bank Tambahan {index}",
+                alamat="Jl. A",
+                kota="Depok",
+                latitude=self.dekat.latitude,
+                longitude=self.dekat.longitude,
+            )
+        data = self.client.get(self.url, query).data
+        self.assertEqual(data["count"], 21)
+        self.assertTrue(all(row["dalam_radius"] for row in data["results"]))
+
+    def test_nearby_fallback_without_inside_banks(self) -> None:
+        data = self.client.get(
+            self.url,
+            self._trio(
+                latitude="-6.39",
+                longitude="106.86",
+                radius_km=0.01,
+                sort="distance",
+                include_nearby="true",
+            ),
+        ).data
+        self.assertEqual(len(data["results"]), 3)
+        self.assertTrue(all(not row["dalam_radius"] for row in data["results"]))
+
+    def test_nearby_fallback_requires_location(self) -> None:
+        response = self.client.get(self.url, {"include_nearby": "true"})
+        self.assertEqual(response.status_code, 422)
+
     def test_radius_hides_null_coordinate_banks(self) -> None:
         self.assertIn("Bank Tanpa Koordinat", self._names({"kota": "Depok"}))
         self.assertNotIn("Bank Tanpa Koordinat", self._names(self._trio(radius_km=100)))
@@ -634,6 +701,69 @@ class BankDirectoryLocationSearchTests(APITestCase):
             with self.subTest(why):
                 self.assertNotIn(bank.nama, nama_hadir)
 
+    def test_discovery_can_include_approved_inactive_banks_only(self) -> None:
+        inactive = BankSampah.objects.create(
+            nama="Bank Nonaktif",
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        BankSampah.objects.create(
+            nama="Bank Pending",
+            status=BankSampah.Status.PENDING,
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        BankSampah.objects.create(
+            nama="Bank Ditolak",
+            status=BankSampah.Status.REJECTED,
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        BankSampah.objects.create(
+            nama="Bank Induk",
+            jenis_organisasi=BankSampah.OrganizationType.INDUK,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        self.assertNotIn(inactive.nama, self._names({"q": "Nonaktif"}))
+        self.assertEqual(
+            self._names({"q": "Nonaktif", "include_inactive": "true"}), [inactive.nama]
+        )
+        data = self.client.get(
+            self.url, self._trio(radius_km=5, include_inactive="true", include_nearby="true")
+        ).data
+        names = [row["nama"] for row in data["results"]]
+        self.assertIn(inactive.nama, names)
+        self.assertNotIn("Bank Pending", names)
+        self.assertNotIn("Bank Ditolak", names)
+        self.assertNotIn("Bank Induk", names)
+
+    def test_discovery_lists_include_activity_status_in_each_response_shape(self) -> None:
+        inactive = BankSampah.objects.create(
+            nama="Bank Nonaktif",
+            is_active=False,
+            latitude=self.dekat.latitude,
+            longitude=self.dekat.longitude,
+        )
+        cases: list[dict[str, Any]] = [
+            {"include_inactive": "true"},
+            {"include_inactive": "true", "page_size": 50},
+            self._trio(radius_km=5, include_inactive="true"),
+        ]
+        for params in cases:
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+                self.assertEqual(response.status_code, 200)
+                rows = (
+                    response.data["results"] if isinstance(response.data, dict) else response.data
+                )
+                by_id = {row["id"]: row for row in rows}
+                self.assertFalse(by_id[str(inactive.id)]["is_active"])
+                self.assertTrue(by_id[str(self.dekat.id)]["is_active"])
+
 
 class BankDetailTests(APITestCase):
     url = "/api/v1/bank-sampah"
@@ -665,6 +795,43 @@ class BankDetailTests(APITestCase):
     def _detail(self, bank: BankSampah | None = None) -> Mapping[str, Any]:
         url = f"{self.url}/{(bank or self.bank).id}"
         return self.client.get(url).data  # type: ignore[no-any-return]
+
+    def test_detail_inactive_bank_requires_explicit_discovery_option(self) -> None:
+        self.bank.is_active = False
+        self.bank.save(update_fields=["is_active"])
+        url = f"{self.url}/{self.bank.id}"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        response = self.client.get(url, {"include_inactive": "true"})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["is_active"])
+        self.bank.status = BankSampah.Status.PENDING
+        self.bank.save(update_fields=["status"])
+        self.assertEqual(self.client.get(url, {"include_inactive": "true"}).status_code, 404)
+
+    def test_list_and_detail_parse_the_discovery_option_consistently(self) -> None:
+        self.bank.is_active = False
+        self.bank.save(update_fields=["is_active"])
+        detail_url = f"{self.url}/{self.bank.id}"
+        for option in ("true", "1", "yes", "on", "t"):
+            with self.subTest(option=option):
+                query = {"include_inactive": option}
+                listing = self.client.get(self.url, query)
+                self.assertIn(str(self.bank.id), [row["id"] for row in listing.data])
+                response = self.client.get(detail_url, query)
+                self.assertEqual(response.status_code, 200)
+                self.assertFalse(response.data["is_active"])
+        for option in ("false", "0", "no", "off", "f"):
+            with self.subTest(option=option):
+                query = {"include_inactive": option}
+                listing = self.client.get(self.url, query)
+                self.assertNotIn(str(self.bank.id), [row["id"] for row in listing.data])
+                self.assertEqual(self.client.get(detail_url, query).status_code, 404)
+        self.assertEqual(
+            self.client.get(self.url, {"include_inactive": "invalid"}).status_code, 422
+        )
+        self.assertEqual(
+            self.client.get(detail_url, {"include_inactive": "invalid"}).status_code, 422
+        )
 
     def test_detail_returns_profile_status_coords_and_active_layanan(self) -> None:
         data = self._detail()
