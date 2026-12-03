@@ -235,7 +235,7 @@ class Command(BaseCommand):
             user.role != role
             or not user.is_active
             or user.bank_sampah_id not in (None, expected_bank_id, legacy_bank_id)
-            or (user.is_primary_pengelola and email != REVIEW_PENGELOLA_EMAIL)
+            or (user.is_primary_pengelola and role != User.Role.PENGELOLA)
             or (role != User.Role.NASABAH and user.keanggotaan_nasabah.exists())
             or user.google_id is not None
             or user.is_staff

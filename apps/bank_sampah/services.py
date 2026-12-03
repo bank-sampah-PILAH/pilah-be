@@ -21,6 +21,14 @@ PENDING_ONLY_MESSAGE = "Hanya pengajuan berstatus menunggu yang dapat diproses"
 PENGURUS_NOT_FOUND_MESSAGE = "Pengurus tidak ditemukan di bank sampah ini"
 
 
+class IncompleteTeamProfile(LookupError):
+    """A team member has not completed their profile yet."""
+
+
+class TeamRoleChanged(ValueError):
+    """The requested role was already changed by another manager."""
+
+
 class ApprovalService:
     @staticmethod
     def _lock_pending(bank: BankSampah) -> None:
@@ -208,22 +216,27 @@ class TeamService:
             target = (
                 User.objects.with_role(User.Role.PENGELOLA)
                 .select_for_update()
-                .filter(pk=target_id, bank_sampah=bank, is_active=True, is_profile_complete=True)
+                .filter(pk=target_id, bank_sampah=bank, is_active=True)
                 .first()
             )
             if target is None:
                 raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
+            if not target.is_profile_complete:
+                raise IncompleteTeamProfile()
             current.is_primary_pengelola = False
             current.save(update_fields=["is_primary_pengelola", "updated_at"])
             TeamService._audit(bank, current, current, PengurusUtamaChangeLog.Action.DEMOTED)
-            if not target.is_primary_pengelola:
+            promoted = not target.is_primary_pengelola
+            if promoted:
                 TeamService._promote(target)
                 TeamService._audit(bank, current, target, PengurusUtamaChangeLog.Action.PROMOTED)
-        queue_push(
-            target,
-            title="Anda kini Pengurus Utama",
-            body=f"Anda sekarang menjadi Pengurus Utama {bank.nama}.",
-        )
+            TeamService._revoke_invite(bank)
+        if promoted:
+            queue_push(
+                target,
+                title="Anda kini Pengurus Utama",
+                body=f"Anda sekarang menjadi Pengurus Utama {bank.nama}.",
+            )
         return target
 
     @staticmethod
@@ -250,6 +263,12 @@ class TeamService:
         )
 
     @staticmethod
+    def _revoke_invite(bank: BankSampah) -> None:
+        bank.invite_token = ""
+        bank.invite_token_expires = None
+        bank.save(update_fields=["invite_token", "invite_token_expires", "updated_at"])
+
+    @staticmethod
     def set_primary(caller: User, target_id: uuid.UUID, *, primary: bool) -> None:
         """Grant or revoke another member's lead privileges under the bank lock."""
         assert caller.bank_sampah_id is not None
@@ -265,13 +284,13 @@ class TeamService:
                 .select_for_update()
                 .filter(pk=target_id, bank_sampah=bank, is_active=True)
             )
-            target = (
-                targets.filter(is_profile_complete=True).first() if primary else targets.first()
-            )
+            target = targets.first()
             if target is None:
                 raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
+            if primary and not target.is_profile_complete:
+                raise IncompleteTeamProfile()
             if target.is_primary_pengelola == primary:
-                raise ValueError("Jabatan pengurus sudah sesuai")
+                raise TeamRoleChanged()
             target.is_primary_pengelola = primary
             target.save(update_fields=["is_primary_pengelola", "updated_at"])
             action = (
@@ -280,6 +299,17 @@ class TeamService:
                 else PengurusUtamaChangeLog.Action.DEMOTED
             )
             TeamService._audit(bank, current, target, action)
+            if not primary:
+                TeamService._revoke_invite(bank)
+        queue_push(
+            target,
+            title="Anda kini Pengurus Utama" if primary else "Jabatan Pengurus Utama berakhir",
+            body=(
+                f"Anda sekarang menjadi Pengurus Utama {bank.nama}."
+                if primary
+                else f"Anda tidak lagi menjadi Pengurus Utama {bank.nama}."
+            ),
+        )
 
     @staticmethod
     def remove_member(caller: User, member_id: uuid.UUID) -> None:
@@ -319,3 +349,8 @@ class TeamService:
             bank.invite_token = ""
             bank.invite_token_expires = None
             bank.save(update_fields=["invite_token", "invite_token_expires", "updated_at"])
+        queue_push(
+            member,
+            title="Keanggotaan pengurus berakhir",
+            body=f"Anda tidak lagi menjadi pengurus {bank.nama}.",
+        )

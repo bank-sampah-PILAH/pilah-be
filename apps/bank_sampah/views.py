@@ -37,7 +37,13 @@ from apps.bank_sampah.serializers import (
     TeamMemberSerializer,
     TeamTransferSerializer,
 )
-from apps.bank_sampah.services import ApprovalService, BankOnboardingService, TeamService
+from apps.bank_sampah.services import (
+    ApprovalService,
+    BankOnboardingService,
+    IncompleteTeamProfile,
+    TeamRoleChanged,
+    TeamService,
+)
 from apps.bank_sampah.tautan import (
     AKURASI_VIEWPORT_M,
     TautanTidakTersedia,
@@ -373,8 +379,12 @@ def team_payload(request: Request) -> dict[str, Any]:
     return {"members": TeamMemberSerializer(members, many=True, context={"request": request}).data}
 
 
+class IsTeamPrimaryPengelola(IsPrimaryPengelola):
+    message = "Hanya Pengurus Utama yang dapat mengelola tim."
+
+
 class TeamTransferView(APIView):
-    permission_classes = [IsPrimaryPengelola]
+    permission_classes = [IsTeamPrimaryPengelola]
     serializer_class = TeamTransferSerializer
 
     def post(self, request: Request) -> Response:
@@ -383,7 +393,11 @@ class TeamTransferView(APIView):
         try:
             TeamService.transfer_primary(current_user(request), serializer.validated_data["id"])
         except PermissionError as _exc:
-            return Response({"error": "Akses ditolak."}, status=403)
+            return Response(
+                {"error": "Hak Pengurus Utama Anda sudah berubah, muat ulang halaman."}, status=403
+            )
+        except IncompleteTeamProfile:
+            return Response({"error": "Pengurus ini belum melengkapi profil."}, status=404)
         except ValueError as _exc:
             return Response({"error": "Permintaan tidak valid."}, status=400)
         except LookupError as _exc:
@@ -392,7 +406,7 @@ class TeamTransferView(APIView):
 
 
 class TeamPrimaryChangeView(APIView):
-    permission_classes = [IsPrimaryPengelola]
+    permission_classes = [IsTeamPrimaryPengelola]
     serializer_class = TeamTransferSerializer
     primary = True
 
@@ -404,7 +418,15 @@ class TeamPrimaryChangeView(APIView):
                 current_user(request), serializer.validated_data["id"], primary=self.primary
             )
         except PermissionError as _exc:
-            return Response({"error": "Akses ditolak."}, status=403)
+            return Response(
+                {"error": "Hak Pengurus Utama Anda sudah berubah, muat ulang halaman."}, status=403
+            )
+        except TeamRoleChanged:
+            return Response(
+                {"error": "Jabatan pengurus sudah berubah, muat ulang daftar tim."}, status=400
+            )
+        except IncompleteTeamProfile:
+            return Response({"error": "Pengurus ini belum melengkapi profil."}, status=404)
         except ValueError as _exc:
             return Response({"error": "Permintaan tidak valid."}, status=400)
         except LookupError as _exc:
@@ -417,7 +439,7 @@ class TeamDemoteView(TeamPrimaryChangeView):
 
 
 class TeamMemberView(APIView):
-    permission_classes = [IsPrimaryPengelola]
+    permission_classes = [IsTeamPrimaryPengelola]
     serializer_class = TeamMemberSerializer
 
     def delete(self, request: Request, pk: uuid.UUID) -> Response:

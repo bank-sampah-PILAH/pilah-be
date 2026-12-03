@@ -1,13 +1,15 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from typing import Any
 from unittest import mock
 
 from django.db import close_old_connections, connection
 from django.test import TransactionTestCase, skipUnlessDBFeature
 from rest_framework.test import APIClient, APITestCase
 
-from api.models import PengurusUtamaChangeLog, User
+from api.models import PengurusUtamaChangeLog, PushNotification, User
+from apps.bank_sampah.serializers import BankSampahApprovalListSerializer
 from apps.bank_sampah.services import TeamService
 from apps.bank_sampah.test_team_transfer import make_bank, make_pengurus
 
@@ -23,7 +25,7 @@ class TeamPrimaryTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.owner)
 
-    def post(self, url: str, member: User) -> object:
+    def post(self, url: str, member: User) -> Any:
         return self.client.post(url, {"id": str(member.pk)}, format="json")
 
     def test_promote_then_demote_preserves_the_caller_and_audits(self) -> None:
@@ -45,6 +47,56 @@ class TeamPrimaryTests(APITestCase):
                 (log.actor_id, log.target_id, log.bank_sampah_id),
                 (self.owner.pk, self.other.pk, self.bank.pk),
             )
+
+    def test_superadmin_payload_includes_all_active_primary_managers(self) -> None:
+        TeamService.set_primary(self.owner, self.other.pk, primary=True)
+        inactive = make_pengurus(
+            "inactive-lead@example.test", self.bank, primary=True, is_active=False
+        )
+        data = BankSampahApprovalListSerializer(self.bank).data
+        self.assertEqual(
+            {member["id"] for member in data["pengelola_utama_list"]},
+            {str(self.owner.pk), str(self.other.pk)},
+        )
+        self.assertNotIn(str(inactive.pk), [m["id"] for m in data["pengelola_utama_list"]])
+        self.assertIn(data["pengelola_utama"]["id"], {str(self.owner.pk), str(self.other.pk)})
+
+    def test_role_changes_notify_and_demote_revokes_invite(self) -> None:
+        token = TeamService.generate_invite(self.bank)
+        self.assertTrue(token)
+        self.assertEqual(self.post(PROMOTE, self.other).status_code, 200)
+        self.assertEqual(self.post(DEMOTE, self.other).status_code, 200)
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.invite_token, "")
+        self.assertIsNone(self.bank.invite_token_expires)
+        self.assertEqual(
+            list(PushNotification.objects.filter(user=self.other).values_list("title", flat=True)),
+            ["Anda kini Pengurus Utama", "Jabatan Pengurus Utama berakhir"],
+        )
+
+    def test_actionable_errors_for_incomplete_and_stale_roles(self) -> None:
+        self.other.is_profile_complete = False
+        self.other.save(update_fields=["is_profile_complete"])
+        response = self.post(PROMOTE, self.other)
+        self.assertEqual(response.json()["error"], "Pengurus ini belum melengkapi profil.")
+        self.other.is_profile_complete = True
+        self.other.save(update_fields=["is_profile_complete"])
+        response = self.post(DEMOTE, self.other)
+        self.assertEqual(
+            response.json()["error"], "Jabatan pengurus sudah berubah, muat ulang daftar tim."
+        )
+        self.client.force_authenticate(self.other)
+        response = self.post(PROMOTE, self.owner)
+        self.assertIn("mengelola tim", str(response.data))
+
+    def test_handover_to_existing_primary_does_not_repeat_notification(self) -> None:
+        self.other.is_primary_pengelola = True
+        self.other.save(update_fields=["is_primary_pengelola"])
+        TeamService.generate_invite(self.bank)
+        TeamService.transfer_primary(self.owner, self.other.pk)
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.invite_token, "")
+        self.assertFalse(PushNotification.objects.filter(user=self.other).exists())
 
     def test_only_primary_can_change_roles(self) -> None:
         self.client.force_authenticate(self.other)
@@ -114,6 +166,7 @@ class TeamPrimaryTests(APITestCase):
         self.other.save(update_fields=["is_profile_complete"])
         response = self.client.post("/api/v1/team/transfer", {"id": str(self.other.pk)})
         self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["error"], "Pengurus ini belum melengkapi profil.")
         self.owner.refresh_from_db()
         self.assertTrue(self.owner.is_primary_pengelola)
 
@@ -124,6 +177,11 @@ class TeamPrimaryTests(APITestCase):
         self.other.refresh_from_db()
         self.assertTrue(self.owner.is_primary_pengelola)
         self.assertIsNone(self.other.bank_sampah_id)
+        self.assertTrue(
+            PushNotification.objects.filter(
+                user=self.other, title="Keanggotaan pengurus berakhir"
+            ).exists()
+        )
         self.assertTrue(
             PengurusUtamaChangeLog.objects.filter(
                 actor=self.owner, target=self.other, bank_sampah=self.bank, action="removed"
@@ -154,7 +212,11 @@ class TeamPrimaryTests(APITestCase):
 
     def test_api_errors_do_not_expose_internal_exception_details(self) -> None:
         for exception, status, message in (
-            (PermissionError("private permission details"), 403, "Akses ditolak."),
+            (
+                PermissionError("private permission details"),
+                403,
+                "Hak Pengurus Utama Anda sudah berubah, muat ulang halaman.",
+            ),
             (ValueError("private validation details"), 400, "Permintaan tidak valid."),
             (LookupError("private lookup details"), 404, "Data tidak ditemukan."),
         ):

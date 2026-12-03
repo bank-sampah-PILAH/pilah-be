@@ -402,7 +402,7 @@ class SeedStagingReviewAccountTests(TestCase):
         with self.assertRaisesMessage(CommandError, "identity conflicts"):
             call_command("seed_staging_review_account", confirm=CONFIRMATION)
 
-    def test_seed_rejects_primary_permissions_on_the_pengurus_identity(self) -> None:
+    def test_seed_repairs_primary_permissions_on_the_pengurus_identity(self) -> None:
         pengurus = User.objects.create_user(
             email="pilah.pengurus@pilah.com",
             nama="Pengurus",
@@ -412,13 +412,12 @@ class SeedStagingReviewAccountTests(TestCase):
             password="old-password",
         )
 
-        with self.assertRaisesMessage(CommandError, "account identity conflicts"):
-            call_command("seed_staging_review_account", confirm=CONFIRMATION)
+        call_command("seed_staging_review_account", confirm=CONFIRMATION)
 
         pengurus.refresh_from_db()
-        self.assertTrue(pengurus.is_primary_pengelola)
-        self.assertTrue(pengurus.check_password("old-password"))
-        self.assertFalse(User.objects.filter(email=REVIEW_PENGELOLA_EMAIL).exists())
+        self.assertFalse(pengurus.is_primary_pengelola)
+        self.assertTrue(pengurus.check_password(REVIEWER_PASSWORD))
+        self.assertTrue(User.objects.filter(email=REVIEW_PENGELOLA_EMAIL).exists())
 
     def test_superadmin_can_approve_only_the_review_scoped_pending_bank(self) -> None:
         other_bank = BankSampah.objects.create(
