@@ -244,12 +244,57 @@ class ProductionMetricsTests(unittest.TestCase):
         for value in sql_filters:
             self.assertIn('resource.type="cloudsql_database"', value)
             self.assertIn('resource.labels.project_id="pilah-app"', value)
-            self.assertIn('resource.labels.database_id="pilah-postgres"', value)
+            self.assertIn('resource.labels.database_id="pilah-app:pilah-postgres"', value)
             self.assertIn('resource.labels.region="asia-southeast2"', value)
             self.assertNotIn(production.INSTANCE, value)
         self.assertEqual(len(sql_filters), 5)
         self.assertIn("request_latency/pending", filters["cloud_run_pending_latency"])
         self.assertIn("request_latency/user_execution", filters["cloud_run_user_execution_latency"])
+
+    def test_cloud_run_latency_distributions_survive_series_cleaning(self) -> None:
+        start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        metric_names = (
+            "cloud_run_pending_latency",
+            "cloud_run_user_execution_latency",
+        )
+        distribution = {
+            "distributionValue": {
+                "count": "3",
+                "mean": 12.5,
+                "bucketOptions": {"explicitBuckets": {"bounds": [10.0, 20.0]}},
+                "bucketCounts": ["1", "2", "0"],
+            }
+        }
+        series = {
+            "metric": {"labels": {}},
+            "resource": {"labels": {"revision_name": "pilah-be-00001-test"}},
+            "points": [
+                {
+                    "interval": {"startTime": "start", "endTime": "end"},
+                    "value": distribution,
+                }
+            ],
+        }
+        responses = [
+            {"timeSeries": [series] if name in metric_names else []}
+            for name in production.METRIC_FILTERS
+        ]
+        with (
+            patch(
+                "tests.load.production.subprocess.run",
+                return_value=Mock(returncode=0, stdout="test-token\n"),
+            ),
+            patch.object(production, "_read_metric_page", side_effect=responses) as read_page,
+        ):
+            collected = production.collect_metrics(
+                start, start + timedelta(minutes=5), revision="pilah-be-00001-test"
+            )
+
+        self.assertEqual(read_page.call_count, len(production.METRIC_FILTERS))
+        for name in metric_names:
+            metric = collected["metrics"][name]
+            self.assertEqual(metric["status"], "sampled")
+            self.assertEqual(metric["series"][0]["points"][0]["value"], distribution)
 
     def test_monitoring_revision_filter_rejects_filter_syntax(self) -> None:
         with self.assertRaisesRegex(ValueError, "revision name is invalid"):
