@@ -63,6 +63,8 @@ from shared_kernel.permissions import (
 )
 from shared_kernel.scoping import current_bank, current_user
 
+TEAM_INVALID_REQUEST_MESSAGE = "Permintaan tidak valid."
+TEAM_NOT_FOUND_MESSAGE = "Data tidak ditemukan."
 _PRAFIKS_KOTA = ("kotamadya ", "kabupaten ", "kab. ", "kota ", "kab ")
 
 
@@ -401,9 +403,9 @@ class TeamTransferView(APIView):
         except IncompleteTeamProfile:
             return Response({"error": "Pengurus ini belum melengkapi profil."}, status=404)
         except ValueError as _exc:
-            return Response({"error": "Permintaan tidak valid."}, status=400)
+            return Response({"error": TEAM_INVALID_REQUEST_MESSAGE}, status=400)
         except LookupError as _exc:
-            return Response({"error": "Data tidak ditemukan."}, status=404)
+            return Response({"error": TEAM_NOT_FOUND_MESSAGE}, status=404)
         return Response(team_payload(request))
 
 
@@ -430,9 +432,9 @@ class TeamPrimaryChangeView(APIView):
         except IncompleteTeamProfile:
             return Response({"error": "Pengurus ini belum melengkapi profil."}, status=404)
         except ValueError as _exc:
-            return Response({"error": "Permintaan tidak valid."}, status=400)
+            return Response({"error": TEAM_INVALID_REQUEST_MESSAGE}, status=400)
         except LookupError as _exc:
-            return Response({"error": "Data tidak ditemukan."}, status=404)
+            return Response({"error": TEAM_NOT_FOUND_MESSAGE}, status=404)
         return Response(team_payload(request))
 
 
@@ -454,9 +456,9 @@ class TeamMemberView(APIView):
         except SelfRemovalNotAllowed:
             return Response({"error": SELF_REMOVAL_MESSAGE}, status=400)
         except ValueError:
-            return Response({"error": "Permintaan tidak valid."}, status=400)
+            return Response({"error": TEAM_INVALID_REQUEST_MESSAGE}, status=400)
         except LookupError:
-            return Response({"error": "Data tidak ditemukan."}, status=404)
+            return Response({"error": TEAM_NOT_FOUND_MESSAGE}, status=404)
         return Response(status=204)
 
 
