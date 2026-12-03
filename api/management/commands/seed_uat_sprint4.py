@@ -448,7 +448,7 @@ class Command(BaseCommand):
         for code, bank_code, count, manager in Command._transaction_specs():
             member = memberships[(code, bank_code)]
             item = waste[(bank_code, "PET")]
-            unit_price = Decimal(4000 if bank_code == "A" else 5000)
+            unit_price = Decimal({"A": 4000, "B": 5000}[bank_code])
             total = Decimal(0)
             for index in range(count):
                 weight, transaction_date = Command._deposit_values(code, bank_code, index, now)
@@ -474,7 +474,7 @@ class Command(BaseCommand):
                 )
                 total += subtotal
             if code.startswith("R"):
-                nominal = Decimal(1000 if bank_code == "A" else 2000)
+                nominal = Decimal({"A": 1000, "B": 2000}[bank_code])
                 Pencairan.objects.create(
                     id=uid(group, "payout", code, bank_code),
                     nasabah=member,
