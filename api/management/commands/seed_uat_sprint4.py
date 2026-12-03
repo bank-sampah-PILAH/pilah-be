@@ -47,6 +47,7 @@ CODES = tuple(
     + [f"M{i}" for i in range(1, 5)]
 )
 HEADERS = ("kode", "email", "password")
+UAT_PASSWORD = "Pilah1234"
 
 
 def uid(*parts: str) -> UUID:
@@ -55,26 +56,20 @@ def uid(*parts: str) -> UUID:
 
 def create_credentials(path: Path) -> None:
     """Write once with owner-only permissions; never replace existing secrets."""
+    try:
+        validate_password(UAT_PASSWORD)
+    except ValidationError as exc:
+        raise CommandError("UAT password does not meet the password policy.") from exc
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as output:
             writer = csv.writer(output, delimiter="\t", lineterminator="\n")
             writer.writerow(HEADERS)
-            used_passwords = set()
             for group in SETS:
                 for code in CODES:
                     email = f"{code.lower()}@example.test"
-                    while True:
-                        password = f"Pilah{secrets.randbelow(10000):04d}"
-                        try:
-                            validate_password(password)
-                        except ValidationError:
-                            continue
-                        if password not in used_passwords:
-                            used_passwords.add(password)
-                            break
-                    writer.writerow((f"{group}-{code}", email, password))
+                    writer.writerow((f"{group}-{code}", email, UAT_PASSWORD))
     except OSError as exc:
         raise CommandError(f"Unable to create credential file: {exc.strerror}") from exc
 

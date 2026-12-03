@@ -3,8 +3,8 @@
 The management command creates **one main dataset**: 8 banks and 76 PILAH
 password accounts. This is not deployed or run automatically. Credentials
 are written to a separate private TSV file; do not commit, log or share it
-outside the UAT participants. Each password uses Pilah followed by four randomly selected digits; these
-short passwords are for temporary UAT accounts only. These are test credentials, not Google accounts.
+outside the UAT participants. Every account uses the same temporary password,
+`Pilah1234`. These are test credentials, not Google accounts.
 
 ## Accounts
 
@@ -57,6 +57,22 @@ explicitly authorizes it. Use a secure transfer mechanism for the credentials
 file. `--dry-run` rolls back all fixture rows. Existing fixture IDs or emails
 cause the command to stop without overwriting data; no reset is performed.
 
+### Resetting existing passwords
+
+If the fixture accounts already exist, `set_uat_passwords` sets the shared
+`Pilah1234` password on every account whose email ends with `@example.test`.
+It does not create or delete accounts, and it reports but skips accounts that
+already use the password:
+
+```sh
+python manage.py set_uat_passwords --dry-run
+python manage.py set_uat_passwords
+```
+
+Only the dedicated `@example.test` addresses are touched, so real accounts are
+never affected. The shared password is not suitable for a production runtime;
+use the per-account strong passwords described below instead.
+
 ### Production (manual only)
 
 Run inside the approved production runtime with `DEBUG=false` and
@@ -66,8 +82,9 @@ reports. Get approval for the test window and agree on who will disable the
 accounts and remove the fixture afterward before committing the seed.
 
 Use a private TSV with distinct, randomly generated strong passwords instead
-of the short passwords from `--generate-credentials-only`. Keep the same
-account codes and `example.test` addresses. Back up the database and start with:
+of the shared `Pilah1234` password from `--generate-credentials-only`. Keep the
+same account codes and `example.test` addresses. Back up the database and start
+with:
 
 ```sh
 python manage.py seed_uat_sprint4 --environment production \
@@ -80,10 +97,10 @@ without `--dry-run`. No automatic cleanup or deployment hook is provided.
 
 ## UAT execution considerations
 
-The deliberately short UAT passwords have only 10,000 possible suffixes per
-account. Use them only on an access-restricted staging instance, distribute the
-credential file and individual print copies privately, and remove or disable
-these fixture accounts when UAT is over. Do not attach credentials to a public
+All 76 UAT accounts share the same temporary password, `Pilah1234`. Use them
+only on an access-restricted staging instance, distribute the credential file
+and individual print copies privately, and remove or disable these fixture
+accounts when UAT is over. Do not attach credentials to a public
 pull request. The existing password-login limit is five requests per minute per
 client IP; stagger sign-ins on shared Wi-Fi, especially when switching accounts.
 The fixture changes balances and memberships, so do not run it against a live
