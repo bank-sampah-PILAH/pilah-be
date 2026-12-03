@@ -743,7 +743,9 @@ class LoadRunnerTests(SimpleTestCase):
     def test_production_snapshot_records_deployment_and_cloud_metrics(self) -> None:
         with TemporaryDirectory() as folder:
             output = Path(folder) / "production.json"
-            deployment = SimpleNamespace(evidence=lambda: {"revision": "revision-1"})
+            deployment = SimpleNamespace(
+                revision="revision-1", evidence=lambda: {"revision": "revision-1"}
+            )
             args = argparse.Namespace(production=True, _production_deployment=deployment)
 
             def git_output(command: list[str], **_kwargs: Any) -> str | bytes:
@@ -761,6 +763,7 @@ class LoadRunnerTests(SimpleTestCase):
             self.assertEqual(saved["production_deployment"], {"revision": "revision-1"})
             self.assertEqual(saved["cloud_metrics"], {"status": "collected"})
             metrics.assert_called_once()
+            self.assertEqual(metrics.call_args.kwargs["revision"], "revision-1")
 
         with (
             TemporaryDirectory() as folder,

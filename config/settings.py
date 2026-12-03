@@ -99,6 +99,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+if os.getenv("PILAH_BURST_TELEMETRY", "false").lower() == "true":
+    MIDDLEWARE.insert(0, "shared_kernel.burst_telemetry.BurstTelemetryMiddleware")
 
 ROOT_URLCONF = "config.urls"
 
@@ -333,11 +335,18 @@ LOGGING = {
             "filters": ["request_id"],
             "formatter": "dengan_id",
         },
+        # Telemetri burst sudah berupa JSON dan sengaja tidak mencatat request ID.
+        "burst_timing": {"class": "logging.StreamHandler", "stream": "ext://sys.stdout"},
     },
     "root": {"handlers": ["console"], "level": "WARNING"},
     "loggers": {
         "pilah.security.role_switch": {
             "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "pilah.burst_timing": {
+            "handlers": ["burst_timing"],
             "level": "INFO",
             "propagate": False,
         },
