@@ -8,7 +8,7 @@ import csv
 import os
 import secrets
 from argparse import ArgumentParser
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -184,6 +184,14 @@ class Command(BaseCommand):
     def _seed_group(group: str, credentials: dict[str, tuple[str, str]]) -> None:
         now = timezone.now()
         label = "Utama" if group == "U" else "Cadangan"
+        banks = Command._create_banks(group, label, now)
+        users = Command._create_users(group, label, credentials, banks)
+        memberships = Command._create_memberships(group, banks, users)
+        waste = Command._create_services(group, label, now, banks, users)
+        Command._create_transactions(group, now, banks, users, memberships, waste)
+
+    @staticmethod
+    def _create_banks(group: str, label: str, now: datetime) -> dict[str, BankSampah]:
         bank_names = {
             "A": "Melati A",
             "B": "Melati B",
@@ -199,6 +207,11 @@ class Command(BaseCommand):
             bank_status = BankSampah.Status.PENDING if code == "F" else BankSampah.Status.ACTIVE
             active = code not in ("E", "F")
             invite = secrets.token_urlsafe(32) if code in ("B", "C", "E") else ""
+            invite_expires = None
+            if invite:
+                invite_expires = (
+                    now - timedelta(days=1) if code == "C" else now + timedelta(days=14)
+                )
             banks[code] = BankSampah.objects.create(
                 id=uid(group, "bank", code),
                 nama=f"UAT {label} {bank_names[code]}",
@@ -211,12 +224,17 @@ class Command(BaseCommand):
                 longitude={"A": Decimal("106.815870"), "B": Decimal("106.816870")}.get(code),
                 koordinat_sumber="manual" if code in ("A", "B") else "",
                 invite_token=invite,
-                invite_token_expires=(
-                    now - timedelta(days=1) if code == "C" else now + timedelta(days=14)
-                )
-                if invite
-                else None,
+                invite_token_expires=invite_expires,
             )
+        return banks
+
+    @staticmethod
+    def _create_users(
+        group: str,
+        label: str,
+        credentials: dict[str, tuple[str, str]],
+        banks: dict[str, BankSampah],
+    ) -> dict[str, User]:
         users = {}
         for index, code in enumerate(CODES, 1):
             email, password = credentials[f"{group}-{code}"]
@@ -257,6 +275,12 @@ class Command(BaseCommand):
                 tanggal_lahir=date(1985, 5, 10),
                 alamat=f"Alamat UAT {label} {code}",
             )
+        return users
+
+    @staticmethod
+    def _create_memberships(
+        group: str, banks: dict[str, BankSampah], users: dict[str, User]
+    ) -> dict[tuple[str, str], Nasabah]:
         membership_defs: list[tuple[str, str, str]] = []
         for i in range(1, 11):
             code = f"R{i:02d}"
@@ -332,6 +356,12 @@ class Command(BaseCommand):
                     status=status,
                     catatan="Data belum lengkap" if status == "rejected" else "Disetujui untuk UAT",
                 )
+        return memberships
+
+    @staticmethod
+    def _create_services(
+        group: str, label: str, now: datetime, banks: dict[str, BankSampah], users: dict[str, User]
+    ) -> dict[tuple[str, str], JenisSampah]:
         waste = {}
         waste_types: dict[str, list[tuple[str, int | None]]] = {
             "A": [("PET", 4000), ("Kardus", 2000), ("Kaca", 1000)],
@@ -373,6 +403,17 @@ class Command(BaseCommand):
                     keterangan="Jadwal penimbangan UAT",
                     status=JadwalKegiatan.Status.DITERBITKAN,
                 )
+        return waste
+
+    @staticmethod
+    def _create_transactions(
+        group: str,
+        now: datetime,
+        banks: dict[str, BankSampah],
+        users: dict[str, User],
+        memberships: dict[tuple[str, str], Nasabah],
+        waste: dict[tuple[str, str], JenisSampah],
+    ) -> None:
         tx_specs = [
             (f"R{i:02d}", bank, 2 if bank == "A" else 1, "P3" if bank == "A" else "P2")
             for i in range(1, 11)

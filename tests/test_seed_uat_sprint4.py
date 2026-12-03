@@ -102,7 +102,8 @@ class Sprint4SeedTests(TestCase):
             .order_by("tanggal")
             .first()
         )
-        assert first is not None and second is not None
+        assert first is not None
+        assert second is not None
         self.assertNotEqual(first.tanggal.date(), second.tanggal.date())
         self.assertNotEqual(first.total_nilai, second.total_nilai)
         first_dates = {
