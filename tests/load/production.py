@@ -416,6 +416,12 @@ def _clean_series(series: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _metric_filter_for_revision(name: str, filter_text: str, revision: str | None) -> str:
+    if name.startswith("cloud_run_") and revision is not None:
+        return filter_text + f' AND resource.labels.revision_name="{revision}"'
+    return filter_text
+
+
 def collect_metrics(
     start_time: datetime, end_time: datetime | None = None, revision: str | None = None
 ) -> dict[str, Any]:
@@ -449,8 +455,7 @@ def collect_metrics(
         return result
 
     for name, filter_text in METRIC_FILTERS.items():
-        if name.startswith("cloud_run_") and revision is not None:
-            filter_text += f' AND resource.labels.revision_name="{revision}"'
+        filter_text = _metric_filter_for_revision(name, filter_text, revision)
         try:
             page = _read_metric_page(token, filter_text, interval_start, interval_end)
             series = page.get("timeSeries", [])
