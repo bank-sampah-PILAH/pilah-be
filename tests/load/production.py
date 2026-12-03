@@ -31,7 +31,7 @@ MONITORING_API = "https://monitoring.googleapis.com/v3/projects"
 _CLOUD_SQL_RESOURCE = (
     ' AND resource.type="cloudsql_database"'
     f' AND resource.labels.project_id="{PROJECT}"'
-    f' AND resource.labels.database_id="{SQL_INSTANCE_NAME}"'
+    f' AND resource.labels.database_id="{PROJECT}:{SQL_INSTANCE_NAME}"'
     f' AND resource.labels.region="{REGION}"'
 )
 

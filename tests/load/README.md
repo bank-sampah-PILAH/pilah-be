@@ -219,7 +219,7 @@ default. Events contain fixed action/status labels, middleware-to-response
 bodies, headers, SQL or parameters. `app_ms` excludes worker wait; compare it with
 the same revision's platform latency, but do not treat the difference as queue
 time. Cloud Run pending latency is before the instance, not the Gunicorn queue.
-Cloud SQL filters use `project_id`, instance-name `database_id`, and `region`.
+Cloud SQL filters use `project_id`, `region`, and composite `database_id` (`project:instance`).
 Metrics may be delayed or miss short waits; missing series means unavailable.
 
 ## Actual client probes
