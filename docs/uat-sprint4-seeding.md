@@ -65,9 +65,10 @@ banks can appear in the live directory, and synthetic activity can affect
 reports. Get approval for the test window and agree on who will disable the
 accounts and remove the fixture afterward before committing the seed.
 
-Use a private TSV with distinct, randomly generated strong passwords instead
-of the short passwords from `--generate-credentials-only`. Keep the same
-account codes and `example.test` addresses. Back up the database and start with:
+Use a private TSV and keep the same account codes and `example.test` addresses.
+Short or shared passwords are easy to guess; limit access to the UAT accounts and
+credential file, and disable the accounts when testing ends. Back up the database
+and start with:
 
 ```sh
 python manage.py seed_uat_sprint4 --environment production \
@@ -81,8 +82,8 @@ without `--dry-run`. No automatic cleanup or deployment hook is provided.
 ## UAT execution considerations
 
 The deliberately short UAT passwords have only 10,000 possible suffixes per
-account. Use them only on an access-restricted staging instance, distribute the
-credential file and individual print copies privately, and remove or disable
+account, so they are easy to guess. Limit access to the accounts and distribute
+the credential file and individual print copies privately. Remove or disable
 these fixture accounts when UAT is over. Do not attach credentials to a public
 pull request. The existing password-login limit is five requests per minute per
 client IP; stagger sign-ins on shared Wi-Fi, especially when switching accounts.
