@@ -18,6 +18,7 @@ from html import escape
 from importlib import resources
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
 from django.utils import timezone
 from reportlab.lib import colors
@@ -106,6 +107,7 @@ _PAGE_W, _PAGE_H = A4
 _MARGIN = 15 * mm
 _TABLE_W = _PAGE_W - 2 * _MARGIN
 _RADIUS = 6  # subtle rounded corners shared by every boxed element
+_PDF_SAVE_LOCK = Lock()
 
 _STYLES = {
     "label": ParagraphStyle("label", fontName="Inter", fontSize=8, leading=10),
@@ -141,7 +143,9 @@ class NumberedCanvas(Canvas):  # type: ignore[misc]  # reportlab has no stubs; C
             self.__dict__.update(state)
             self._draw_footer(total)
             super().showPage()
-        super().save()
+        # ReportLab subsets registered Inter faces using a shared mutable read cursor.
+        with _PDF_SAVE_LOCK:
+            super().save()
 
     def _draw_footer(self, total: int) -> None:
         theme = THEMES["ledger"]  # footer stays neutral across themes

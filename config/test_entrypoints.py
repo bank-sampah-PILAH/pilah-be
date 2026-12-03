@@ -31,6 +31,13 @@ class ServerEntrypointTests(SimpleTestCase):
 
 
 class SettingsInProcessTests(SimpleTestCase):
+    def test_burst_timing_middleware_is_opt_in(self) -> None:
+        middleware = "shared_kernel.burst_telemetry.BurstTelemetryMiddleware"
+        with patch.dict(os.environ, {"PILAH_BURST_TELEMETRY": "false"}):
+            self.assertNotIn(middleware, _run("config.settings")["MIDDLEWARE"])
+        with patch.dict(os.environ, {"PILAH_BURST_TELEMETRY": "true"}):
+            self.assertIn(middleware, _run("config.settings")["MIDDLEWARE"])
+
     def test_migration_linter_app_is_registered_only_when_requested(self) -> None:
         with patch.dict(os.environ, {"MIGRATION_LINTER": "1"}):
             self.assertIn("django_migration_linter", _run("config.settings")["INSTALLED_APPS"])

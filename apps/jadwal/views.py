@@ -22,6 +22,7 @@ from apps.jadwal.serializers import JadwalKegiatanSerializer
 from apps.nasabah.api import aktif_keanggotaan
 from apps.notification.api import queue_push_bulk
 from shared_kernel.permissions import IsActivePengelola, IsJadwalViewer
+from shared_kernel.roles import active_role
 
 
 def _user(request: Request) -> User:
@@ -83,9 +84,8 @@ class JadwalKegiatanViewSet(viewsets.ModelViewSet):  # type: ignore[type-arg]  #
         return queryset.order_by("mulai_pada", "pk")
 
     def get_queryset(self) -> QuerySet[JadwalKegiatan]:
-        user = _user(self.request)
         queryset = JadwalKegiatan.objects.select_related("bank_sampah", "dibuat_oleh")
-        if user.role == User.Role.NASABAH:
+        if active_role(self.request) == User.Role.NASABAH:
             if self.action in {"list", "retrieve", "calendar_dates"}:
                 member = aktif_keanggotaan(self.request)
                 queryset = (

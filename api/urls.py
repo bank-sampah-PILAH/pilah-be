@@ -22,15 +22,21 @@ from apps.authentication.views import (
     PasswordLoginView,
     RefreshTokenView,
     RoleChangeView,
+    SwitchRoleView,
 )
 from apps.bank_sampah.views import (
     AcceptInviteView,
+    BankSampahDetailView,
     BankSampahDirectoryView,
     BankSampahMeView,
+    CariTempatView,
     GenerateInviteView,
     RegisterBankSampahView,
+    ResolveKoordinatView,
     SuperAdminBankSampahViewSet,
+    TeamDemoteView,
     TeamMemberView,
+    TeamPrimaryChangeView,
     TeamTransferView,
     TeamView,
 )
@@ -67,7 +73,7 @@ from apps.reporting.views import (
     DashboardStatsView,
     DashboardWasteCategoriesView,
 )
-from apps.waste_catalog.views import JenisSampahViewSet
+from apps.waste_catalog.views import HargaPerbandinganView, JenisSampahViewSet
 
 router = DefaultRouter(trailing_slash=False)
 router.register("pengumuman", PengumumanViewSet, basename="pengumuman")
@@ -124,6 +130,7 @@ urlpatterns = [
     path("auth/google/start", GoogleOAuthStartView.as_view(), name="auth-google-start"),
     path("auth/google/callback", GoogleOAuthCallbackView.as_view(), name="auth-google-callback"),
     path("auth/refresh", RefreshTokenView.as_view(), name="auth-refresh"),
+    path("auth/switch-role", SwitchRoleView.as_view(), name="auth-switch-role"),
     path("auth/logout", LogoutView.as_view(), name="auth-logout"),
     path("auth/me", AuthMeView.as_view(), name="auth-me"),
     path("onboarding/profile", CompleteProfileView.as_view(), name="onboarding-profile"),
@@ -138,10 +145,30 @@ urlpatterns = [
     path("invites/accept", AcceptInviteView.as_view(), name="invite-accept"),
     path("bank-sampah/invite/join", AcceptInviteView.as_view(), name="bank-sampah-invite-join"),
     path("bank-sampah/me", BankSampahMeView.as_view(), name="bank-sampah-me"),
+    path(
+        "bank-sampah/cari-tempat",
+        CariTempatView.as_view(),
+        name="bank-sampah-cari-tempat",
+    ),
+    path(
+        "bank-sampah/resolve-koordinat",
+        ResolveKoordinatView.as_view(),
+        name="bank-sampah-resolve-koordinat",
+    ),
+    # Before "bank-sampah" directory: "harga-perbandingan" must not be eaten
+    # by that (or any future <pk>) path — top-down matching (PIL-309).
+    path(
+        "bank-sampah/harga-perbandingan",
+        HargaPerbandinganView.as_view(),
+        name="bank-sampah-harga-perbandingan",
+    ),
     path("bank-sampah", BankSampahDirectoryView.as_view(), name="bank-sampah-directory"),
+    path("bank-sampah/<uuid:pk>", BankSampahDetailView.as_view(), name="bank-sampah-detail"),
     path("team", TeamView.as_view(), name="team"),
     path("team/<uuid:pk>", TeamMemberView.as_view(), name="team-member"),
     path("team/transfer", TeamTransferView.as_view(), name="team-transfer"),
+    path("team/promote", TeamPrimaryChangeView.as_view(), name="team-promote"),
+    path("team/demote", TeamDemoteView.as_view(), name="team-demote"),
     path("team/invite", GenerateInviteView.as_view(), name="team-invite"),
     path("nasabah/me", NasabahSelfView.as_view(), name="nasabah-me"),
     path("nasabah/<uuid:pk>/saldo", SaldoView.as_view(), name="nasabah-saldo"),

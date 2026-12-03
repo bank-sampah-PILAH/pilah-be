@@ -40,8 +40,7 @@ REVIEW_NASABAH_NUMBER = "NAS-REVIEWER"
 REVIEW_NASABAH_PHONE = "+6285550000800"
 REVIEW_NASABAH_ADDRESS = "Alamat demo untuk akun nasabah PILAH"
 REVIEW_BANK_NAME = "Bank Sampah PILAH Review Pending"
-# The reviewers' own active bank. pilah.pengelola is its Pengurus Utama, so it
-# must not share ACTIVE_BANK_ID with the E2E pengurus (one primary per bank).
+# Keep the reviewers' active bank independent of the E2E fixture bank.
 REVIEW_OWN_BANK_ID = UUID("00000000-0000-4000-8000-000000000366")
 REVIEW_OWN_BANK_NAME = "Bank Sampah PILAH Review"
 
@@ -59,9 +58,8 @@ class Command(BaseCommand):
         with transaction.atomic():
             bank = self._ensure_own_bank()
             self._ensure_review_bank()
-            # Validate every identity before writing any: the one-primary-per-bank
-            # constraint would otherwise surface as an IntegrityError on the
-            # reviewer insert instead of the identity-conflict CommandError.
+            # Validate every identity before writing any so conflicts leave the
+            # fixture and unrelated users untouched.
             existing = [
                 self._existing_user(email, role, bank) for email, _, role in REVIEW_ACCOUNTS
             ]
@@ -111,8 +109,7 @@ class Command(BaseCommand):
         user: User, email: str, name: str, role: str, bank: BankSampah, password: str
     ) -> None:
         fields: list[str] = []
-        # Reviewers an older run left in the E2E bank move to their own: that bank
-        # already has the E2E pengurus as its single primary.
+        # Reviewers an older run left in the E2E bank move to their own bank.
         if user.bank_sampah_id in (None, ACTIVE_BANK_ID) and role == User.Role.PENGELOLA:
             user.bank_sampah = bank
             fields.append("bank_sampah")
@@ -238,7 +235,7 @@ class Command(BaseCommand):
             user.role != role
             or not user.is_active
             or user.bank_sampah_id not in (None, expected_bank_id, legacy_bank_id)
-            or (user.is_primary_pengelola and email != REVIEW_PENGELOLA_EMAIL)
+            or (user.is_primary_pengelola and role != User.Role.PENGELOLA)
             or (role != User.Role.NASABAH and user.keanggotaan_nasabah.exists())
             or user.google_id is not None
             or user.is_staff

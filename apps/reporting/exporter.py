@@ -1,4 +1,5 @@
 from calendar import monthrange
+from copy import copy
 from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
@@ -356,11 +357,20 @@ def _style_raw_export_sheet(ws: Worksheet) -> None:
         cell.border = border
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
-    for row in ws.iter_rows(min_row=5, max_row=ws.max_row, min_col=1, max_col=10):
-        for cell in row:
-            cell.border = border
-            cell.alignment = Alignment(vertical="center")
-        row[0].alignment = Alignment(horizontal="center", vertical="center")
-        row[6].number_format = "0.##"
-        for cell in row[7:10]:
-            cell.number_format = "#,##0"
+    rows = ws.iter_rows(min_row=5, max_row=ws.max_row, min_col=1, max_col=10)
+    first = next(rows, None)
+    if first is None:
+        return
+    alignment = Alignment(vertical="center")
+    for cell in first:
+        cell.border = border
+        cell.alignment = alignment
+    first[0].alignment = Alignment(horizontal="center", vertical="center")
+    first[6].number_format = "0.##"
+    for cell in first[7:10]:
+        cell.number_format = "#,##0"
+
+    # Copy the workbook-local style IDs instead of registering each component per cell.
+    for row in rows:
+        for cell, template in zip(row, first, strict=True):
+            cell._style = copy(template._style)
