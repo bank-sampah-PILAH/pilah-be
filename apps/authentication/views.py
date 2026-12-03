@@ -1,11 +1,13 @@
-from typing import Any
+from typing import Any, cast
 
 import requests
 from django.conf import settings
 from django.core.cache import caches
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.http import HttpResponse, HttpResponseRedirect
+from django.utils.decorators import method_decorator
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
+from django.views.decorators.cache import never_cache
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -22,6 +24,7 @@ from apps.authentication.serializers import (
     PasswordLoginSerializer,
     RefreshTokenSerializer,
     RoleChangeSerializer,
+    SwitchRoleSerializer,
     UserProfileSerializer,
 )
 from apps.authentication.services import (
@@ -34,10 +37,12 @@ from shared_kernel.keluaran_dokumen import LITERAL_SKRIP, TEKS_HTML
 from shared_kernel.permissions import (
     IsRegistrationRole,
 )
+from shared_kernel.roles import token_role
 from shared_kernel.scoping import current_user
 
 # Local page a finished OAuth popup redirects to when no `next` URL survives.
 _OAUTH_FALLBACK_PATH = "/api-test/"
+REFRESH_TOKEN_INVALID_MESSAGE = "Refresh token invalid / expired"
 
 
 def _local_next_path(value: str) -> str:
@@ -183,6 +188,28 @@ class GoogleOAuthCallbackView(APIView):
         return response
 
 
+class SwitchRoleThrottle(ScopedRateThrottle):
+    cache = caches["auth_rate_limit"]
+
+
+@method_decorator(never_cache, name="dispatch")
+class SwitchRoleView(APIView):
+    serializer_class = SwitchRoleSerializer
+    throttle_classes = [SwitchRoleThrottle]
+    throttle_scope = "switch_role"
+
+    def post(self, request: Request) -> Response:
+        serializer = SwitchRoleSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response({"errors": serializer.errors}, status=422)
+        try:
+            return Response(
+                AuthService.switch_role(current_user(request), serializer.validated_data["role"])
+            )
+        except AuthServiceError as exc:
+            return _auth_service_error_response(exc)
+
+
 class RefreshTokenView(APIView):
     permission_classes = [AllowAny]
     serializer_class = RefreshTokenSerializer
@@ -190,22 +217,27 @@ class RefreshTokenView(APIView):
     def post(self, request: Request) -> Response:
         raw_refresh = request.data.get("refresh_token")  # type: ignore[union-attr]  # DRF types request.data as dict | list; these payloads are objects
         if not raw_refresh:
-            return Response({"error": "Refresh token invalid / expired"}, status=401)
+            return Response({"error": REFRESH_TOKEN_INVALID_MESSAGE}, status=401)
         try:
             refresh = RefreshToken(raw_refresh)
             access = refresh.access_token
             user = User.objects.filter(id=refresh["user_id"]).first()
-            if user:
-                AuthService._enforce_superadmin_allowlist(user, user.email)
-                if user.bank_sampah_id:
-                    access["bank_sampah_id"] = str(user.bank_sampah_id)
-                access["role"] = user.role
+            if user and user.is_active:
+                role = token_role(user, refresh)
+                AuthService._enforce_superadmin_allowlist(user, user.email, active_role=role)
+                bank_data = AuthService.session_bank_data(user, active_role=role)
+                access.payload.pop("bank_sampah_id", None)
+                if bank_data["bank_sampah_id"]:
+                    access["bank_sampah_id"] = bank_data["bank_sampah_id"]
+                access["role"] = role
                 access["email"] = user.email
+            else:
+                return Response({"error": REFRESH_TOKEN_INVALID_MESSAGE}, status=401)
             return Response({"access_token": str(access), "expires_in": 86400})
         except AuthServiceError as exc:
             return Response({"error": str(exc), "code": exc.code}, status=exc.status_code)
         except Exception:
-            return Response({"error": "Refresh token invalid / expired"}, status=401)
+            return Response({"error": REFRESH_TOKEN_INVALID_MESSAGE}, status=401)
 
 
 class LogoutView(APIView):
@@ -226,7 +258,10 @@ class AuthMeView(APIView):
 
     def get(self, request: Request) -> Response:
         data = AuthUserSerializer(current_user(request)).data
-        data["state"] = AuthService.user_state(current_user(request))
+        role = token_role(current_user(request), request.auth)
+        data["role"] = role
+        data.update(AuthService.session_bank_data(current_user(request), active_role=role))
+        data["state"] = AuthService.user_state(current_user(request), active_role=role)
         return Response(data)
 
 
@@ -235,16 +270,29 @@ class CompleteProfileView(APIView):
     serializer_class = UserProfileSerializer
 
     def put(self, request: Request) -> Response:
-        serializer = UserProfileSerializer(current_user(request), data=request.data, partial=True)
+        auth = cast(Any, request.auth)  # SimpleJWT's Token stub omits its mapping API.
+        role = (
+            token_role(current_user(request), auth)
+            if auth is not None and auth.get("role") is not None
+            else None
+        )
+        serializer = UserProfileSerializer(
+            current_user(request),
+            data=request.data,
+            partial=True,
+            context={"active_role": token_role(current_user(request), request.auth)},
+        )
         serializer.is_valid(raise_exception=True)
         try:
             user = OnboardingService.complete_profile(
-                current_user(request), serializer.validated_data
+                current_user(request), serializer.validated_data, active_role=role
             )
         except ValueError as exc:
             return Response({"error": str(exc)}, status=400)
         data = UserProfileSerializer(user).data
-        data["next_step"] = AuthService.user_state(user)
+        role = token_role(user, request.auth)
+        data["role"] = role
+        data["next_step"] = AuthService.user_state(user, active_role=role)
         return Response(data)
 
 

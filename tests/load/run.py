@@ -345,7 +345,8 @@ def snapshot(
             raise RuntimeError("Production snapshot requires a completed preflight")
         data["production_deployment"] = deployment.evidence()
         data["cloud_metrics"] = collect_metrics(
-            metrics_start or datetime.now(timezone.utc) - timedelta(minutes=5)
+            metrics_start or datetime.now(timezone.utc) - timedelta(minutes=5),
+            revision=deployment.revision,
         )
         private_write(output, data)
         return

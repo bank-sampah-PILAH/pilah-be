@@ -6,7 +6,9 @@ from apps.authentication.models import User, UserManager, UserRoleChangeLog  # n
 from apps.bank_sampah.models import (  # noqa: F401
     BankSampah,
     BankSampahApprovalLog,
+    GeocodingRequestSlot,
     PengurusDikeluarkan,
+    PengurusUtamaChangeLog,
 )
 from apps.jadwal.models import JadwalKegiatan  # noqa: F401
 from apps.ledger.models import (  # noqa: F401
@@ -30,9 +32,10 @@ __all__ = [
     "BankSampahApprovalLog",
     "DetailTransaksi",
     "DeviceToken",
-    "HargaSampah",
     "DraftPencairan",
     "DraftPencairanItem",
+    "GeocodingRequestSlot",
+    "HargaSampah",
     "JenisSampah",
     "JadwalKegiatan",
     "Nasabah",
@@ -40,6 +43,7 @@ __all__ = [
     "Pengumuman",
     "PengumumanDibaca",
     "PengurusDikeluarkan",
+    "PengurusUtamaChangeLog",
     "PushDelivery",
     "PushNotification",
     "Pencairan",

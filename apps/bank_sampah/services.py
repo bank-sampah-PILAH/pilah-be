@@ -7,11 +7,31 @@ from typing import Any
 from django.db import transaction
 from django.utils import timezone
 
-from api.models import BankSampah, BankSampahApprovalLog, PengurusDikeluarkan, User
+from api.models import (
+    BankSampah,
+    BankSampahApprovalLog,
+    PengurusDikeluarkan,
+    PengurusUtamaChangeLog,
+    User,
+)
 from apps.authentication.api import lock_for_onboarding
 from apps.notification.api import DEFAULT_WA_TEMPLATE, queue_push
 
 PENDING_ONLY_MESSAGE = "Hanya pengajuan berstatus menunggu yang dapat diproses"
+PENGURUS_NOT_FOUND_MESSAGE = "Pengurus tidak ditemukan di bank sampah ini"
+SELF_REMOVAL_MESSAGE = "Tidak dapat mengeluarkan diri sendiri dari bank sampah"
+
+
+class IncompleteTeamProfile(LookupError):
+    """A team member has not completed their profile yet."""
+
+
+class TeamRoleChanged(ValueError):
+    """The requested role was already changed by another manager."""
+
+
+class SelfRemovalNotAllowed(ValueError):
+    """A team member cannot remove their own membership."""
 
 
 class ApprovalService:
@@ -82,8 +102,10 @@ class BankOnboardingService:
     @transaction.atomic
     def register_bank_sampah(user: User, payload: Mapping[str, Any]) -> BankSampah:
         lock_for_onboarding(user)
-        if user.role != User.Role.PENGELOLA:
-            raise PermissionError("Hanya pengelola yang dapat mendaftarkan bank sampah")
+        if not BankOnboardingService._may_become_pengurus(user):
+            raise PermissionError(
+                "Hanya pengelola atau nasabah yang dapat mendaftarkan bank sampah"
+            )
         bank = user.bank_sampah
         if bank and bank.status == BankSampah.Status.ACTIVE:
             raise ValueError("Bank sampah sudah aktif")
@@ -96,14 +118,19 @@ class BankOnboardingService:
         bank.kota = payload.get("kota", "")
         bank.no_hp_pic = payload["no_hp_pic"]
         bank.foto_kegiatan = payload["foto_kegiatan"]
+        bank.latitude = payload.get("latitude")
+        bank.longitude = payload.get("longitude")
+        bank.koordinat_sumber = payload.get("koordinat_sumber", "")
+        bank.koordinat_akurasi_m = payload.get("koordinat_akurasi_m")
         bank.status = BankSampah.Status.PENDING
         bank.is_active = False
         bank.wa_template = bank.wa_template or DEFAULT_WA_TEMPLATE
         bank.save()
         user.bank_sampah = bank
         user.is_primary_pengelola = True
-        user.save(update_fields=["bank_sampah", "is_primary_pengelola", "updated_at"])
-        for admin in User.objects.filter(role=User.Role.SUPERADMIN, is_active=True):
+        BankOnboardingService._grant_pengurus_role(user)
+        user.save(update_fields=["bank_sampah", "is_primary_pengelola", "roles", "updated_at"])
+        for admin in User.objects.with_role(User.Role.SUPERADMIN).filter(is_active=True):
             queue_push(
                 admin,
                 title="Pendaftaran bank sampah baru",
@@ -122,8 +149,8 @@ class BankOnboardingService:
             raise ValueError("Tautan undangan tidak valid atau sudah kedaluwarsa")
         if bank.status != BankSampah.Status.ACTIVE or not bank.is_active:
             raise ValueError("Undangan tidak dapat digunakan karena bank sampah tidak aktif")
-        if user.role != User.Role.PENGELOLA:
-            raise PermissionError("Hanya pengelola yang dapat menerima undangan")
+        if not BankOnboardingService._may_become_pengurus(user):
+            raise PermissionError("Hanya pengelola atau nasabah yang dapat menerima undangan")
         if user.bank_sampah_id == bank.id:
             return bank, "already_member"
         user_bank = user.bank_sampah
@@ -137,15 +164,35 @@ class BankOnboardingService:
         user.is_primary_pengelola = False
         if user.nama and user.no_hp and user.jenis_kelamin and user.tanggal_lahir:
             user.is_profile_complete = True
+        BankOnboardingService._grant_pengurus_role(user)
         user.save(
             update_fields=[
                 "bank_sampah",
                 "is_primary_pengelola",
                 "is_profile_complete",
+                "roles",
                 "updated_at",
             ]
         )
         return bank, outcome
+
+    @staticmethod
+    def _may_become_pengurus(user: User) -> bool:
+        """A Pengurus, or a Nasabah taking on the Pengurus role (PIL-542)."""
+        return User.Role.PENGELOLA in user.roles or User.Role.NASABAH in user.roles
+
+    @staticmethod
+    def _grant_pengurus_role(user: User) -> None:
+        """Add the Pengurus role to an account that is joining a bank's team.
+
+        Called only by the two flows that prove the right to it, a valid
+        invite and a bank registration, after their checks pass. The caller
+        saves it with the bank link in its own transaction, so `roles` and
+        `bank_sampah` change together or not at all. Pengurus features still
+        need an active bank (`IsActivePengelola`).
+        """
+        if User.Role.PENGELOLA not in user.roles:
+            user.roles = [*user.roles, User.Role.PENGELOLA]
 
 
 class TeamService:
@@ -161,39 +208,113 @@ class TeamService:
         """Hand the Pengurus Utama role to another pengurus of the same bank.
 
         Locks the bank row so two handovers cannot interleave, re-reads the
-        caller under that lock (a stale request must not hand over twice), and
-        demotes the caller before promoting the target: the unique constraint
-        is immediate, so the order is not optional.
+        caller under that lock (a stale request must not hand over twice).
         """
         assert caller.bank_sampah_id is not None  # ponytail: IsPrimaryPengelola gates this
         with transaction.atomic():
             bank = BankSampah.objects.select_for_update().get(pk=caller.bank_sampah_id)
             current = User.objects.select_for_update().get(pk=caller.pk)
-            if not current.is_primary_pengelola or current.bank_sampah_id != bank.pk:
+            if not TeamService._can_manage(current, bank):
                 raise PermissionError("Hanya Pengurus Utama yang dapat menyerahkan jabatan")
             if target_id == current.pk:
                 raise ValueError("Tidak dapat menyerahkan jabatan kepada diri sendiri")
             target = (
-                User.objects.select_for_update()
-                .filter(pk=target_id, bank_sampah=bank, role=User.Role.PENGELOLA, is_active=True)
+                User.objects.with_role(User.Role.PENGELOLA)
+                .select_for_update()
+                .filter(pk=target_id, bank_sampah=bank, is_active=True)
                 .first()
             )
             if target is None:
-                raise LookupError("Pengurus tidak ditemukan di bank sampah ini")
+                raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
+            if not target.is_profile_complete:
+                raise IncompleteTeamProfile()
             current.is_primary_pengelola = False
             current.save(update_fields=["is_primary_pengelola", "updated_at"])
-            TeamService._promote(target)
-        queue_push(
-            target,
-            title="Anda kini Pengurus Utama",
-            body=f"Anda sekarang menjadi Pengurus Utama {bank.nama}.",
-        )
+            TeamService._audit(bank, current, current, PengurusUtamaChangeLog.Action.DEMOTED)
+            promoted = not target.is_primary_pengelola
+            if promoted:
+                TeamService._promote(target)
+                TeamService._audit(bank, current, target, PengurusUtamaChangeLog.Action.PROMOTED)
+            TeamService._revoke_invite(bank)
+        if promoted:
+            queue_push(
+                target,
+                title="Anda kini Pengurus Utama",
+                body=f"Anda sekarang menjadi Pengurus Utama {bank.nama}.",
+            )
         return target
 
     @staticmethod
     def _promote(target: User) -> None:
         target.is_primary_pengelola = True
         target.save(update_fields=["is_primary_pengelola", "updated_at"])
+
+    @staticmethod
+    def _can_manage(user: User, bank: BankSampah) -> bool:
+        return bool(
+            user.is_active
+            and user.is_profile_complete
+            and user.is_primary_pengelola
+            and user.bank_sampah_id == bank.pk
+            and User.Role.PENGELOLA in user.roles
+            and bank.is_active
+            and bank.status == BankSampah.Status.ACTIVE
+        )
+
+    @staticmethod
+    def _audit(bank: BankSampah, actor: User, target: User, action: str) -> None:
+        PengurusUtamaChangeLog.objects.create(
+            bank_sampah=bank, actor=actor, target=target, action=action
+        )
+
+    @staticmethod
+    def _revoke_invite(bank: BankSampah) -> None:
+        bank.invite_token = ""
+        bank.invite_token_expires = None
+        bank.save(update_fields=["invite_token", "invite_token_expires", "updated_at"])
+
+    @staticmethod
+    def set_primary(caller: User, target_id: uuid.UUID, *, primary: bool) -> None:
+        """Grant or revoke another member's lead privileges under the bank lock."""
+        assert caller.bank_sampah_id is not None
+        with transaction.atomic():
+            bank = BankSampah.objects.select_for_update().get(pk=caller.bank_sampah_id)
+            current = User.objects.select_for_update().get(pk=caller.pk)
+            if not TeamService._can_manage(current, bank):
+                raise PermissionError("Hanya Pengurus Utama yang dapat mengelola jabatan")
+            if target_id == current.pk:
+                raise ValueError("Tidak dapat mengubah jabatan diri sendiri")
+            targets = (
+                User.objects.with_role(User.Role.PENGELOLA)
+                .select_for_update()
+                .filter(pk=target_id, bank_sampah=bank, is_active=True)
+            )
+            target = targets.first()
+            if target is None:
+                raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
+            if primary and not target.is_profile_complete:
+                raise IncompleteTeamProfile()
+            if target.is_primary_pengelola == primary:
+                raise TeamRoleChanged()
+            target.is_primary_pengelola = primary
+            target.save(update_fields=["is_primary_pengelola", "updated_at"])
+            action = (
+                PengurusUtamaChangeLog.Action.PROMOTED
+                if primary
+                else PengurusUtamaChangeLog.Action.DEMOTED
+            )
+            TeamService._audit(bank, current, target, action)
+            if not primary:
+                TeamService._revoke_invite(bank)
+        queue_push(
+            target,
+            title="Anda kini Pengurus Utama" if primary else "Jabatan Pengurus Utama berakhir",
+            body=(
+                f"Anda sekarang menjadi Pengurus Utama {bank.nama}."
+                if primary
+                else f"Anda tidak lagi menjadi Pengurus Utama {bank.nama}."
+            ),
+        )
 
     @staticmethod
     def remove_member(caller: User, member_id: uuid.UUID) -> None:
@@ -208,19 +329,22 @@ class TeamService:
         """
         assert caller.bank_sampah_id is not None  # ponytail: IsPrimaryPengelola gates this
         if member_id == caller.pk:
-            raise ValueError("Tidak dapat mengeluarkan diri sendiri dari bank sampah")
+            raise SelfRemovalNotAllowed(SELF_REMOVAL_MESSAGE)
         with transaction.atomic():
             bank = BankSampah.objects.select_for_update().get(pk=caller.bank_sampah_id)
             current = User.objects.select_for_update().get(pk=caller.pk)
-            if not current.is_primary_pengelola or current.bank_sampah_id != bank.pk:
+            if not TeamService._can_manage(current, bank):
                 raise PermissionError("Hanya Pengurus Utama yang dapat mengeluarkan pengurus")
             member = (
-                User.objects.select_for_update()
-                .filter(pk=member_id, bank_sampah=bank, role=User.Role.PENGELOLA, is_active=True)
+                User.objects.with_role(User.Role.PENGELOLA)
+                .select_for_update()
+                .filter(pk=member_id, bank_sampah=bank, is_active=True)
                 .first()
             )
             if member is None:
-                raise LookupError("Pengurus tidak ditemukan di bank sampah ini")
+                raise LookupError(PENGURUS_NOT_FOUND_MESSAGE)
+            if member.is_primary_pengelola:
+                TeamService._audit(bank, current, member, PengurusUtamaChangeLog.Action.REMOVED)
             member.bank_sampah = None
             member.is_primary_pengelola = False
             member.save(update_fields=["bank_sampah", "is_primary_pengelola", "updated_at"])
@@ -230,3 +354,8 @@ class TeamService:
             bank.invite_token = ""
             bank.invite_token_expires = None
             bank.save(update_fields=["invite_token", "invite_token_expires", "updated_at"])
+        queue_push(
+            member,
+            title="Keanggotaan pengurus berakhir",
+            body=f"Anda tidak lagi menjadi pengurus {bank.nama}.",
+        )

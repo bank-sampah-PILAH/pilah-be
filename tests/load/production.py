@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -21,11 +22,18 @@ from urllib.parse import urlsplit
 PROJECT = "pilah-app"
 REGION = "asia-southeast2"
 SERVICE = "pilah-be"
-INSTANCE = f"{PROJECT}:{REGION}:pilah-postgres"
+SQL_INSTANCE_NAME = "pilah-postgres"
+INSTANCE = f"{PROJECT}:{REGION}:{SQL_INSTANCE_NAME}"
 DATABASE = "pilah"
 DB_USER = "pilah"
 API_CONFIRMATION = "PIL-530-PRODUCTION-ONLY"
 MONITORING_API = "https://monitoring.googleapis.com/v3/projects"
+_CLOUD_SQL_RESOURCE = (
+    ' AND resource.type="cloudsql_database"'
+    f' AND resource.labels.project_id="{PROJECT}"'
+    f' AND resource.labels.database_id="{PROJECT}:{SQL_INSTANCE_NAME}"'
+    f' AND resource.labels.region="{REGION}"'
+)
 
 METRIC_FILTERS = {
     "cloud_run_cpu_utilization": (
@@ -58,25 +66,35 @@ METRIC_FILTERS = {
         f'AND resource.labels.service_name="{SERVICE}" '
         f'AND resource.labels.location="{REGION}"'
     ),
+    "cloud_run_pending_latency": (
+        'metric.type="run.googleapis.com/request_latency/pending" '
+        'AND resource.type="cloud_run_revision" '
+        f'AND resource.labels.service_name="{SERVICE}" '
+        f'AND resource.labels.location="{REGION}"'
+    ),
+    "cloud_run_user_execution_latency": (
+        'metric.type="run.googleapis.com/request_latency/user_execution" '
+        'AND resource.type="cloud_run_revision" '
+        f'AND resource.labels.service_name="{SERVICE}" '
+        f'AND resource.labels.location="{REGION}"'
+    ),
     "cloud_sql_cpu_utilization": (
-        'metric.type="cloudsql.googleapis.com/database/cpu/utilization" '
-        'AND resource.type="cloudsql_database" '
-        f'AND resource.labels.database_id="{INSTANCE}"'
+        'metric.type="cloudsql.googleapis.com/database/cpu/utilization"' + _CLOUD_SQL_RESOURCE
     ),
     "cloud_sql_memory_utilization": (
-        'metric.type="cloudsql.googleapis.com/database/memory/utilization" '
-        'AND resource.type="cloudsql_database" '
-        f'AND resource.labels.database_id="{INSTANCE}"'
+        'metric.type="cloudsql.googleapis.com/database/memory/utilization"' + _CLOUD_SQL_RESOURCE
     ),
     "cloud_sql_connections": (
-        'metric.type="cloudsql.googleapis.com/database/postgresql/num_backends" '
-        'AND resource.type="cloudsql_database" '
-        f'AND resource.labels.database_id="{INSTANCE}"'
+        'metric.type="cloudsql.googleapis.com/database/postgresql/num_backends"'
+        + _CLOUD_SQL_RESOURCE
+    ),
+    "cloud_sql_new_connections": (
+        'metric.type="cloudsql.googleapis.com/database/postgresql/new_connection_count"'
+        + _CLOUD_SQL_RESOURCE
     ),
     "cloud_sql_waits": (
-        'metric.type="cloudsql.googleapis.com/database/postgresql/backends_in_wait" '
-        'AND resource.type="cloudsql_database" '
-        f'AND resource.labels.database_id="{INSTANCE}"'
+        'metric.type="cloudsql.googleapis.com/database/postgresql/backends_in_wait"'
+        + _CLOUD_SQL_RESOURCE
     ),
 }
 
@@ -398,7 +416,17 @@ def _clean_series(series: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def collect_metrics(start_time: datetime, end_time: datetime | None = None) -> dict[str, Any]:
+def _metric_filter_for_revision(name: str, filter_text: str, revision: str | None) -> str:
+    if name.startswith("cloud_run_") and revision is not None:
+        return filter_text + f' AND resource.labels.revision_name="{revision}"'
+    return filter_text
+
+
+def collect_metrics(
+    start_time: datetime, end_time: datetime | None = None, revision: str | None = None
+) -> dict[str, Any]:
+    if revision is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", revision):
+        raise ValueError("Cloud Run revision name is invalid")
     end_time = end_time or datetime.now(timezone.utc)
     interval_start = start_time.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     interval_end = end_time.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -427,6 +455,7 @@ def collect_metrics(start_time: datetime, end_time: datetime | None = None) -> d
         return result
 
     for name, filter_text in METRIC_FILTERS.items():
+        filter_text = _metric_filter_for_revision(name, filter_text, revision)
         try:
             page = _read_metric_page(token, filter_text, interval_start, interval_end)
             series = page.get("timeSeries", [])

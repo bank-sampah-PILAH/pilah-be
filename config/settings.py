@@ -99,6 +99,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+if os.getenv("PILAH_BURST_TELEMETRY", "false").lower() == "true":
+    MIDDLEWARE.insert(0, "shared_kernel.burst_telemetry.BurstTelemetryMiddleware")
 
 ROOT_URLCONF = "config.urls"
 
@@ -151,6 +153,11 @@ CACHES = {
     "auth_rate_limit": {
         "BACKEND": "django.core.cache.backends.db.DatabaseCache",
         "LOCATION": "auth_rate_limit_cache",
+    },
+    "geocoding": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "geocoding_cache",
+        "OPTIONS": {"MAX_ENTRIES": 10_000},
     },
 }
 
@@ -229,9 +236,7 @@ if DEBUG:
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": tuple(_RENDERER),
-    "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
-    ),
+    "DEFAULT_AUTHENTICATION_CLASSES": ("shared_kernel.authentication.RoleJWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_PAGINATION_CLASS": "shared_kernel.pagination.StandardPagination",
     "PAGE_SIZE": 20,
@@ -243,7 +248,13 @@ REST_FRAMEWORK = {
     # Cloud Run appends the client and two proxy addresses to XFF; this count
     # makes DRF select the client while ignoring any caller-supplied prefix.
     "NUM_PROXIES": 3,
-    "DEFAULT_THROTTLE_RATES": {"statement_pdf": "10/min", "password_login": "5/min"},
+    "DEFAULT_THROTTLE_RATES": {
+        "statement_pdf": "10/min",
+        "password_login": "5/min",
+        "resolve_koordinat": "20/min",
+        "cari_tempat": "20/min",
+        "switch_role": "10/min",
+    },
 }
 
 # Swagger UI is served from a public CDN. drf-spectacular defaults both of
@@ -324,8 +335,22 @@ LOGGING = {
             "filters": ["request_id"],
             "formatter": "dengan_id",
         },
+        # Telemetri burst sudah berupa JSON dan sengaja tidak mencatat request ID.
+        "burst_timing": {"class": "logging.StreamHandler", "stream": "ext://sys.stdout"},
     },
     "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        "pilah.security.role_switch": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "pilah.burst_timing": {
+            "handlers": ["burst_timing"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
 }
 
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")

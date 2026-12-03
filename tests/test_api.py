@@ -4,6 +4,7 @@ from decimal import Decimal
 from io import BytesIO, StringIO
 from typing import Any, ClassVar, cast
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 from django.conf import settings
 from django.contrib import admin
@@ -43,6 +44,7 @@ from api.models import (
 )
 from apps.bank_sampah.serializers import BankSampahApprovalListSerializer
 from apps.ledger.pencairan_testing import catat_pencairan
+from apps.ledger.views import _find_idempotent_transaction
 from apps.nasabah.keanggotaan import sinkronkan_dari_akun
 from apps.nasabah.services import NasabahApprovalService
 from apps.waste_catalog.api import buat_jenis_sampah
@@ -673,7 +675,7 @@ class APISpecTests(APITransactionTestCase):
             status=Nasabah.Status.APPROVED,
         )
         view = cast(Any, JadwalKegiatanViewSet())
-        view.request = Mock(user=nasabah_user, query_params={})
+        view.request = Mock(user=nasabah_user, auth=None, query_params={})
         view.action = "list"
 
         queryset = view.get_queryset()
@@ -2348,7 +2350,9 @@ class APISpecTests(APITransactionTestCase):
         )
 
         self.assertEqual(response.status_code, 403)
-        self.assertEqual(response.data["error"], "Hanya pengelola yang dapat menerima undangan")
+        self.assertEqual(
+            response.data["error"], "Hanya pengelola atau nasabah yang dapat menerima undangan"
+        )
 
     def test_invite_join_rejects_active_and_pending_other_bank(self) -> None:
         target_bank = BankSampah.objects.create(
@@ -2940,13 +2944,18 @@ class APISpecTests(APITransactionTestCase):
         response = self.client.get("/api/v1/bank-sampah")
 
         self.assertEqual(response.status_code, 200)
-        names = {item["nama"] for item in response.data}
+        # Tanpa parameter halaman, direktori mempertahankan daftar polos lama.
+        results = response.data["results"] if isinstance(response.data, dict) else response.data
+        names = {item["nama"] for item in results}
         self.assertIn(self.bank.nama, names)
         self.assertIn(unit.nama, names)
         self.assertNotIn(pending_bank.nama, names)
         self.assertNotIn(induk.nama, names)
-        listed = next(item for item in response.data if item["nama"] == unit.nama)
-        self.assertEqual(set(listed.keys()), {"id", "nama", "alamat", "kota", "foto_logo"})
+        listed = next(item for item in results if item["nama"] == unit.nama)
+        self.assertEqual(
+            set(listed.keys()),
+            {"id", "nama", "alamat", "kota", "latitude", "longitude", "foto_logo"},
+        )
 
     def test_nasabah_self_registration_creates_membership(self) -> None:
         customer = User.objects.create_user(
@@ -3443,14 +3452,15 @@ class APISpecTests(APITransactionTestCase):
             response.data["error"], "Anda sudah terdaftar sebagai nasabah di bank sampah ini"
         )
 
-    def test_nasabah_self_registration_rejects_non_nasabah_role(self) -> None:
-        pengelola = User.objects.create_user(
-            email="pengelola-trying-nasabah@example.com",
-            nama="Pengelola",
-            role=User.Role.PENGELOLA,
+    def test_nasabah_self_registration_rejects_an_account_with_neither_role(self) -> None:
+        # A Pengurus may apply since PIL-541; a superadmin still may not.
+        admin = User.objects.create_user(
+            email="admin-trying-nasabah@example.com",
+            nama="Admin",
+            role=User.Role.SUPERADMIN,
             is_profile_complete=True,
         )
-        refresh = RefreshToken.for_user(pengelola)
+        refresh = RefreshToken.for_user(admin)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
 
         response = self.client.post(
@@ -4529,8 +4539,68 @@ class IdempotensiSetoranTests(SetoranTestBase):
         )
 
         self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.data, {"error": "Idempotency-Key sudah digunakan untuk data setoran berbeda"}
+        )
         self.assertEqual(Transaksi.objects.count(), 1)
         self.assertEqual(self._saldo(), "3333.00")
+
+    def _setor_lengkap(self, body: dict[str, Any]) -> Any:
+        return self.client.post(
+            "/api/v1/transaksi",
+            {"nasabah_id": str(self.nasabah.id), "items": self._items(), **body},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=self.KEY,
+        )
+
+    def test_key_sama_dengan_nasabah_berbeda_ditolak(self) -> None:
+        lain = Nasabah.objects.create(
+            bank_sampah=self.bank,
+            nomor="NAS-0002",
+            nama="Siti Rahma",
+            email="siti@example.com",
+            no_hp="+628123456782",
+            alamat="Jl. Melati",
+        )
+        self._setor_dengan_key(self._items(), self.KEY)
+
+        response = self._setor_lengkap({"nasabah_id": str(lain.id)})
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Transaksi.objects.count(), 1)
+
+    def test_key_sama_dengan_berat_berbeda_ditolak(self) -> None:
+        self._setor_dengan_key(self._items(), self.KEY)
+
+        response = self._setor_lengkap(
+            {"items": [{"jenis_sampah_id": str(self.jenis.id), "berat": "2.000"}]}
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Transaksi.objects.count(), 1)
+
+    def test_key_sama_dengan_catatan_berbeda_ditolak(self) -> None:
+        self._setor_lengkap({"catatan": "Titip tetangga"})
+
+        berbeda = self._setor_lengkap({"catatan": "Titip saudara"})
+        tanpa = self._setor_lengkap({})
+        sama = self._setor_lengkap({"catatan": "Titip tetangga"})
+
+        self.assertEqual(berbeda.status_code, 409)
+        self.assertEqual(tanpa.status_code, 409)
+        self.assertEqual(sama.status_code, 200)
+        self.assertEqual(Transaksi.objects.count(), 1)
+
+    def test_key_dipakai_walau_bank_sudah_punya_setoran_tanpa_key(self) -> None:
+        self._setor(self._items())
+
+        pertama = self._setor_dengan_key(self._items(), self.KEY)
+        ulang = self._setor_dengan_key(self._items(), self.KEY)
+
+        self.assertEqual(pertama.status_code, 201)
+        self.assertEqual(ulang.status_code, 200)
+        self.assertEqual(ulang.data["id"], pertama.data["id"])
+        self.assertEqual(Transaksi.objects.count(), 2)
 
     def test_key_yang_sama_boleh_dipakai_di_bank_berbeda(self) -> None:
         self._setor_dengan_key(self._items(), self.KEY)
@@ -4602,6 +4672,14 @@ class IdempotensiSetoranTests(SetoranTestBase):
                 response = self._setor_dengan_key(self._items(), key)
                 self.assertEqual(response.status_code, 400)
 
+    def test_key_tidak_valid_dijawab_400_dengan_pesan_yang_jelas(self) -> None:
+        for key in ("bukan-uuid", "00000000-0000-1000-8000-000000000001"):
+            with self.subTest(key=key):
+                response = self._setor_dengan_key(self._items(), key)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.data, {"error": "Idempotency-Key harus berupa UUID v4"})
+
     def test_validasi_gagal_tidak_menghabiskan_key(self) -> None:
         invalid = self._setor_dengan_key(
             [{"jenis_sampah_id": str(self.jenis.id), "berat": "0"}], self.KEY
@@ -4626,6 +4704,26 @@ class IdempotensiSetoranTests(SetoranTestBase):
         self.assertEqual(ulang.status_code, 200)
         self.assertEqual(ulang.data["id"], pertama.data["id"])
         self.assertEqual(Transaksi.objects.count(), 1)
+
+    def test_integrity_error_mencari_ulang_dengan_bank_dan_key_yang_sama(self) -> None:
+        pertama = self._setor_dengan_key(self._items(), self.KEY)
+        panggilan: list[tuple[Any, Any]] = []
+
+        def cari(bank: Any, key: Any) -> Any:
+            panggilan.append((bank, key))
+            return None if len(panggilan) == 1 else _find_idempotent_transaction(bank, key)
+
+        with (
+            patch("apps.ledger.views._find_idempotent_transaction", side_effect=cari),
+            patch(
+                "apps.ledger.services.TransactionService.create_setoran", side_effect=IntegrityError
+            ),
+        ):
+            ulang = self._setor_dengan_key(self._items(), self.KEY)
+
+        self.assertEqual(ulang.status_code, 200)
+        self.assertEqual(ulang.data["id"], pertama.data["id"])
+        self.assertEqual(panggilan, [(self.bank, UUID(self.KEY))] * 2)
 
 
 class KalkulasiSetoranTests(SetoranFixture):

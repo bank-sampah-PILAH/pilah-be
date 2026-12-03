@@ -36,6 +36,7 @@ from api.models import (
     Nasabah,
     Pencairan,
     PencairanRevisi,
+    PengurusUtamaChangeLog,
     Saldo,
     Transaksi,
     TransaksiRevisi,
@@ -132,11 +133,12 @@ class LoadTestDataTests(TransactionTestCase):
     def test_seed_supports_applied_user_schema_with_roles_field(self) -> None:
         with TemporaryDirectory() as folder:
             manifest = Path(folder) / "accounts.json"
-            schema_fields = [
-                SimpleNamespace(name=field.name, column=field.column)
-                for field in User._meta.local_concrete_fields
-            ]
-            schema_fields.append(SimpleNamespace(name="roles", column="roles"))
+            schema_fields = (
+                MigrationExecutor(db_connection)
+                .loader.project_state(nodes=[("api", "0042_user_roles")])
+                .apps.get_model("api", "User")
+                ._meta.local_concrete_fields
+            )
 
             class MigratedUser:
                 _meta = SimpleNamespace(
@@ -973,6 +975,38 @@ class LoadTestDataTests(TransactionTestCase):
     def test_cleanup_refuses_missing_owned_fixture(self) -> None:
         with self.assertRaisesMessage(CommandError, "Owned fixture bank not found"):
             self.command("cleanup")
+
+    def test_cleanup_preserves_cross_boundary_lead_audit_and_rolls_back(self) -> None:
+        run_id = "test-pil-393"
+        with TemporaryDirectory() as folder:
+            self.command("seed", profile="minimal", manifest=Path(folder) / "accounts.json")
+        bank = BankSampah.objects.get(pk=fixture_id(run_id, "bank"))
+        actor = User.objects.get(pk=fixture_id(run_id, "user", 0))
+        target = User.objects.get(pk=fixture_id(run_id, "user", 1))
+        foreign_bank = BankSampah.objects.create(nama="Foreign", no_hp_pic="")
+        foreign_user = User.objects.create_user(email="foreign@example.test", nama="Foreign")
+        valid = PengurusUtamaChangeLog.objects.create(
+            bank_sampah=bank, actor=actor, target=target, action="promoted"
+        )
+        count_before = Transaksi.objects.filter(bank_sampah=bank).count()
+        for audit_bank, audit_actor, audit_target in (
+            (bank, foreign_user, target),
+            (bank, actor, foreign_user),
+            (foreign_bank, actor, foreign_user),
+            (foreign_bank, foreign_user, target),
+        ):
+            with self.subTest(bank=audit_bank.pk, actor=audit_actor.pk, target=audit_target.pk):
+                foreign = PengurusUtamaChangeLog.objects.create(
+                    bank_sampah=audit_bank, actor=audit_actor, target=audit_target, action="demoted"
+                )
+                with self.assertRaisesMessage(CommandError, "Foreign lead audit"):
+                    self.command("cleanup", profile="minimal")
+                self.assertTrue(PengurusUtamaChangeLog.objects.filter(pk=valid.pk).exists())
+                self.assertTrue(PengurusUtamaChangeLog.objects.filter(pk=foreign.pk).exists())
+                self.assertEqual(Transaksi.objects.filter(bank_sampah=bank).count(), count_before)
+                foreign.delete()
+        self.command("cleanup", profile="minimal")
+        self.assertFalse(PengurusUtamaChangeLog.objects.filter(pk=valid.pk).exists())
 
     def test_cleanup_refuses_unowned_schedule_in_fixture_bank(self) -> None:
         with TemporaryDirectory() as folder:

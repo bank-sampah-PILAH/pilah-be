@@ -127,6 +127,21 @@ class OperationalReportTests(OperationalReportFixture):
         self.assertEqual([row[10] for row in raw], ["setoran", "pencairan", "setoran"])
         self.assertEqual(sum(row[12] or 0 for row in raw), 5000)
 
+    def test_export_preserves_raw_row_formatting(self) -> None:
+        sheet = self.workbook()["Riwayat Transaksi"]
+        self.assertEqual(sheet.freeze_panes, "A5")
+        self.assertEqual(str(sheet.merged_cells), "A1:M1 A2:M2")
+        self.assertTrue(sheet["A4"].alignment.wrap_text)
+        for row in sheet.iter_rows(min_row=5, max_col=13):
+            self.assertEqual(row[0].alignment.horizontal, "center")
+            self.assertEqual(row[6].number_format, "0.##")
+            for cell in row[7:10]:
+                self.assertEqual(cell.number_format, "#,##0")
+            for cell in row[:10]:
+                self.assertEqual(cell.alignment.vertical, "center")
+                self.assertEqual(cell.border.bottom.style, "thin")
+            self.assertTrue(all(not cell.has_style for cell in row[10:]))
+
     def test_type_filters_match_feed_summary_and_export(self) -> None:
         for kind, count, value, payout, weight in (
             ("setoran", 2, 20000, 0, "3.500"),
@@ -228,7 +243,8 @@ class OperationalReportTests(OperationalReportFixture):
     def test_nasabah_superadmin_and_anonymous_are_denied(self) -> None:
         for role in (User.Role.NASABAH, User.Role.SUPERADMIN):
             self.manager.role = role
-            self.manager.save(update_fields=["role"])
+            self.manager.roles = [role]
+            self.manager.save(update_fields=["role", "roles"])
             for url in (self.feed_url, self.export_url):
                 self.assertEqual(self.client.get(url, self.params).status_code, 403)
         self.client.force_authenticate(None)
