@@ -19,6 +19,7 @@ from apps.notification.api import DEFAULT_WA_TEMPLATE, queue_push
 
 PENDING_ONLY_MESSAGE = "Hanya pengajuan berstatus menunggu yang dapat diproses"
 PENGURUS_NOT_FOUND_MESSAGE = "Pengurus tidak ditemukan di bank sampah ini"
+SELF_REMOVAL_MESSAGE = "Tidak dapat mengeluarkan diri sendiri dari bank sampah"
 
 
 class IncompleteTeamProfile(LookupError):
@@ -27,6 +28,10 @@ class IncompleteTeamProfile(LookupError):
 
 class TeamRoleChanged(ValueError):
     """The requested role was already changed by another manager."""
+
+
+class SelfRemovalNotAllowed(ValueError):
+    """A team member cannot remove their own membership."""
 
 
 class ApprovalService:
@@ -324,7 +329,7 @@ class TeamService:
         """
         assert caller.bank_sampah_id is not None  # ponytail: IsPrimaryPengelola gates this
         if member_id == caller.pk:
-            raise ValueError("Tidak dapat mengeluarkan diri sendiri dari bank sampah")
+            raise SelfRemovalNotAllowed(SELF_REMOVAL_MESSAGE)
         with transaction.atomic():
             bank = BankSampah.objects.select_for_update().get(pk=caller.bank_sampah_id)
             current = User.objects.select_for_update().get(pk=caller.pk)

@@ -1,6 +1,7 @@
 import uuid
 from decimal import Decimal
 from typing import Any
+from unittest.mock import patch
 
 from rest_framework.test import APIClient, APITestCase
 
@@ -143,9 +144,21 @@ class TeamRemoveTests(APITestCase):
         response = self._remove(self.owner)
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("diri sendiri", response.json()["error"])
+        self.assertEqual(
+            response.json()["error"], "Tidak dapat mengeluarkan diri sendiri dari bank sampah"
+        )
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.bank_sampah, self.bank)
+
+    def test_generic_value_error_is_not_exposed(self) -> None:
+        with patch(
+            "apps.bank_sampah.views.TeamService.remove_member",
+            side_effect=ValueError("internal detail"),
+        ):
+            response = self._remove(self.member)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "Permintaan tidak valid.")
 
     def test_member_of_another_bank_is_not_found(self) -> None:
         stranger = make_pengurus("stranger@example.test", make_bank("Mawar"))
