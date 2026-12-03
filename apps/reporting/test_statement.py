@@ -300,19 +300,23 @@ class NasabahStatementDataTests(TestCase):
 class StatementCanvasTests(SimpleTestCase):
     def test_concurrent_pdf_saves_cannot_overlap_font_subsetting(self) -> None:
         saves_ready = Barrier(2)
-        subsetting = Lock()
-        overlap = Event()
+        active = 0
+        maximum_active = 0
+        active_guard = Lock()
+        hold = Event()
         make_subset = TTFontFace.makeSubset
 
-        def detect_overlap(face: TTFontFace, subset: list[int]) -> bytes:
-            if not subsetting.acquire(blocking=False):
-                overlap.set()
-                self.fail("Shared ReportLab font face used by two PDF saves")
+        def track_active(face: TTFontFace, subset: list[int]) -> bytes:
+            nonlocal active, maximum_active
+            with active_guard:
+                active += 1
+                maximum_active = max(maximum_active, active)
             try:
-                overlap.wait(timeout=0.1)
+                hold.wait(timeout=0.1)
                 return cast(bytes, make_subset(face, subset))
             finally:
-                subsetting.release()
+                with active_guard:
+                    active -= 1
 
         def save_pdf(text: str) -> bytes:
             stream = BytesIO()
@@ -325,12 +329,13 @@ class StatementCanvasTests(SimpleTestCase):
             return stream.getvalue()
 
         with (
-            patch.object(TTFontFace, "makeSubset", detect_overlap),
+            patch.object(TTFontFace, "makeSubset", track_active),
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             for content in pool.map(save_pdf, ["Siti", "Nasabah kedua"]):
                 self.assertTrue(content.startswith(b"%PDF-"))
                 self.assertTrue(content.rstrip().endswith(b"%%EOF"))
+        self.assertEqual(maximum_active, 1)
 
 
 class TanggalLabelTests(SimpleTestCase):
