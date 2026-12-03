@@ -212,6 +212,16 @@ is unavailable evidence, never zero utilization. Before/after machine or revisio
 configuration alone is not CPU usage. The staging monitor exits within seven
 minutes even if its SSH connection is interrupted.
 
+For a bounded approved Cloud Run burst diagnosis, `PILAH_BURST_TELEMETRY=true`
+enables route-scoped JSON events for setoran/replay and burst reads; it is off by
+default. Events contain fixed action/status labels, middleware-to-response
+`app_ms`, and database driver `sql_calls`/`sql_ms` only—no request IDs, paths,
+bodies, headers, SQL or parameters. `app_ms` excludes worker wait; compare it with
+the same revision's platform latency, but do not treat the difference as queue
+time. Cloud Run pending latency is before the instance, not the Gunicorn queue.
+Cloud SQL filters use `project_id`, instance-name `database_id`, and `region`.
+Metrics may be delayed or miss short waits; missing series means unavailable.
+
 ## Actual client probes
 
 Use **playwright-cli** for the Pengurus web probe and **agent-device** for the
