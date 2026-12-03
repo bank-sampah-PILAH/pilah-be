@@ -50,12 +50,33 @@ python manage.py seed_uat_sprint4 --credentials-file /secure/path/uat.txt
 ```
 
 Local execution requires `DJANGO_DEBUG=true`, a local `PILAH_ENVIRONMENT`, and
-SQLite. Production is rejected. Staging support requires `DEBUG=false`,
+SQLite. Staging support requires `DEBUG=false`,
 `PILAH_ENVIRONMENT=staging`, `--environment staging`, and
 `--confirm SEED-UAT-SPRINT-4-STAGING`. Do not run on staging until the user
 explicitly authorizes it. Use a secure transfer mechanism for the credentials
 file. `--dry-run` rolls back all fixture rows. Existing fixture IDs or emails
 cause the command to stop without overwriting data; no reset is performed.
+
+### Production (manual only)
+
+Run inside the approved production runtime with `DEBUG=false` and
+`PILAH_ENVIRONMENT=production`. The same fixture is used: active synthetic
+banks can appear in the live directory, and synthetic activity can affect
+reports. Get approval for the test window and agree on who will disable the
+accounts and remove the fixture afterward before committing the seed.
+
+Use a private TSV with distinct, randomly generated strong passwords instead
+of the short passwords from `--generate-credentials-only`. Keep the same
+account codes and `example.test` addresses. Back up the database and start with:
+
+```sh
+python manage.py seed_uat_sprint4 --environment production \
+  --confirm SEED-UAT-SPRINT-4-PRODUCTION \
+  --credentials-file /secure/path/uat.txt --dry-run
+```
+
+Only after reviewing the successful rollback on the intended target, rerun
+without `--dry-run`. No automatic cleanup or deployment hook is provided.
 
 ## UAT execution considerations
 

@@ -38,6 +38,7 @@ from apps.waste_catalog.services import catat_harga
 
 NAMESPACE = UUID("1f144acf-ce6f-4708-8ba5-0e45d3a2c9c3")
 STAGING_CONFIRMATION = "SEED-UAT-SPRINT-4-STAGING"
+PRODUCTION_CONFIRMATION = "SEED-UAT-SPRINT-4-PRODUCTION"
 SETS = ("U",)
 CODES = tuple(
     [f"{kind}{i:02d}" for kind in ("R", "K", "A", "W", "T", "J") for i in range(1, 11)]
@@ -118,7 +119,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("--credentials-file", type=Path, required=True)
         parser.add_argument("--generate-credentials-only", action="store_true")
-        parser.add_argument("--environment", choices=("local", "staging"), default="local")
+        parser.add_argument(
+            "--environment", choices=("local", "staging", "production"), default="local"
+        )
         parser.add_argument("--confirm", default="")
         parser.add_argument("--dry-run", action="store_true")
 
@@ -144,8 +147,6 @@ class Command(BaseCommand):
 
     @staticmethod
     def _validate_environment(environment: str, confirm: str) -> None:
-        if settings.PILAH_ENVIRONMENT == "production":
-            raise CommandError("UAT fixtures are forbidden in production.")
         if environment == "local":
             if (
                 not settings.DEBUG
@@ -155,14 +156,20 @@ class Command(BaseCommand):
                 raise CommandError(
                     "Local UAT fixtures require DEBUG, a local environment, and SQLite."
                 )
-        elif (
-            settings.DEBUG
-            or settings.PILAH_ENVIRONMENT != "staging"
-            or confirm != STAGING_CONFIRMATION
-        ):
-            raise CommandError(
-                "Staging requires DEBUG=false, PILAH_ENVIRONMENT=staging and explicit confirmation."
-            )
+        else:
+            expected_confirmation = {
+                "staging": STAGING_CONFIRMATION,
+                "production": PRODUCTION_CONFIRMATION,
+            }[environment]
+            if (
+                settings.DEBUG
+                or settings.PILAH_ENVIRONMENT != environment
+                or confirm != expected_confirmation
+            ):
+                raise CommandError(
+                    f"{environment.capitalize()} requires DEBUG=false, "
+                    f"PILAH_ENVIRONMENT={environment} and explicit confirmation."
+                )
 
     @staticmethod
     def _guard_existing(credentials: dict[str, tuple[str, str]]) -> None:
