@@ -238,19 +238,22 @@ class Sprint4SeedTests(TestCase):
         with self.assertRaisesMessage(CommandError, "Cannot read credential file"):
             read_credentials(self.credentials.parent / "missing")
 
-    def test_credential_generation_retries_invalid_password(self) -> None:
-        path = self.credentials.parent / "retry.txt"
-        with (
-            patch(
-                "api.management.commands.seed_uat_sprint4.secrets.randbelow", side_effect=range(77)
-            ),
-            patch(
-                "api.management.commands.seed_uat_sprint4.validate_password",
-                side_effect=[ValidationError("invalid")] + [None] * 76,
-            ),
+    def test_credential_generation_uses_shared_uat_password(self) -> None:
+        path = self.credentials.parent / "shared.txt"
+        create_credentials(path)
+        with path.open(encoding="utf-8", newline="") as source:
+            rows = list(csv.DictReader(source, delimiter="\t"))
+        self.assertEqual(len(rows), 76)
+        self.assertEqual({row["password"] for row in rows}, {"Pilah1234"})
+
+    def test_credential_generation_rejects_invalid_shared_password(self) -> None:
+        path = self.credentials.parent / "invalid.txt"
+        with patch(
+            "api.management.commands.seed_uat_sprint4.validate_password",
+            side_effect=ValidationError("invalid"),
         ):
-            create_credentials(path)
-        self.assertEqual(len(read_credentials(path)), 76)
+            with self.assertRaisesMessage(CommandError, "does not meet the password policy"):
+                create_credentials(path)
 
     def test_integrity_conflict_is_reported_and_rolled_back(self) -> None:
         def fail_after_write(*args: Any) -> None:
