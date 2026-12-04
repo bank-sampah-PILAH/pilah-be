@@ -103,17 +103,18 @@ class PengurusJoinsAsNasabahTests(RegressionTestCase):
         )
         self.assertEqual(self.roles(), [PENGELOLA])
 
-    def test_a_pengurus_without_an_address_gets_no_role(self) -> None:
+    def test_a_pengurus_without_an_address_can_still_apply(self) -> None:
+        # PIL-565: a Pengurus account was never asked for an address and has no
+        # screen to fill one in, so requiring it locked them out.
         self.user.alamat = ""
         self.user.save(update_fields=["alamat", "updated_at"])
 
         response = self.apply(self.other_bank)
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(
-            response.data, {"error": "Lengkapi alamat pada profil Anda terlebih dahulu"}
-        )
-        self.assertEqual(self.roles(), [PENGELOLA])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], Nasabah.Status.PENDING)
+        self.assertEqual(response.data["alamat"], "")
+        self.assertEqual(self.roles(), [PENGELOLA, NASABAH])
 
     def test_an_application_that_fails_while_saving_rolls_the_role_back(self) -> None:
         # The bank holds one row numbered NAS-0002, so every number derived

@@ -2596,28 +2596,39 @@ class APISpecTests(APITransactionTestCase):
                 self.assertEqual(response.data["next_step"], state)
                 self.assertEqual(response.data["user"]["state"], state)
 
-    def test_complete_profile_requires_alamat_for_nasabah(self) -> None:
-        customer = User.objects.create_user(
-            email="alamat-required@example.com", nama="Calon Nasabah", role=User.Role.NASABAH
-        )
-        refresh = RefreshToken.for_user(customer)
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
+    def test_complete_profile_does_not_require_alamat_for_nasabah(self) -> None:
+        # PIL-565: alamat nasabah opsional, tidak dikirim maupun dikirim kosong.
+        cases: list[tuple[str, dict[str, str]]] = [
+            ("tidak-dikirim", {}),
+            ("kosong", {"alamat": ""}),
+        ]
+        for index, (label, alamat) in enumerate(cases):
+            with self.subTest(alamat=label):
+                customer = User.objects.create_user(
+                    email=f"alamat-{label}@example.com",
+                    nama="Calon Nasabah",
+                    role=User.Role.NASABAH,
+                )
+                refresh = RefreshToken.for_user(customer)
+                self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh.access_token}")
 
-        response = self.client.put(
-            "/api/v1/onboarding/profile",
-            {
-                "nama": "Calon Nasabah",
-                "jenis_kelamin": "perempuan",
-                "tanggal_lahir": "1997-07-07",
-                "no_hp": "081234567895",
-            },
-            format="json",
-        )
+                response = self.client.put(
+                    "/api/v1/onboarding/profile",
+                    {
+                        "nama": "Calon Nasabah",
+                        "jenis_kelamin": "perempuan",
+                        "tanggal_lahir": "1997-07-07",
+                        "no_hp": f"08123456789{index}",
+                        **alamat,
+                    },
+                    format="json",
+                )
 
-        self.assertEqual(response.status_code, 422)
-        self.assertIn("alamat", response.data["errors"])
-        customer.refresh_from_db()
-        self.assertFalse(customer.is_profile_complete)
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["next_step"], "register_nasabah")
+                customer.refresh_from_db()
+                self.assertTrue(customer.is_profile_complete)
+                self.assertEqual(customer.alamat, "")
 
     def test_complete_profile_saves_alamat_for_nasabah(self) -> None:
         customer = User.objects.create_user(
@@ -2995,7 +3006,7 @@ class APISpecTests(APITransactionTestCase):
         self.assertTrue(hasattr(nasabah, "saldo"))
         self.assertEqual(nasabah.saldo.total_saldo, 0)
 
-    def test_nasabah_self_registration_requires_profile_alamat(self) -> None:
+    def test_nasabah_self_registration_does_not_require_profile_alamat(self) -> None:
         customer = User.objects.create_user(
             email="no-alamat-nasabah@example.com",
             nama="Nasabah PILAH",
@@ -3014,8 +3025,10 @@ class APISpecTests(APITransactionTestCase):
             format="json",
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(Nasabah.objects.filter(user=customer).exists())
+        self.assertEqual(response.status_code, 201, response.data)
+        nasabah = Nasabah.objects.get(user=customer, bank_sampah=self.bank)
+        self.assertEqual(nasabah.status, Nasabah.Status.PENDING)
+        self.assertEqual(nasabah.alamat, "")
 
     def test_nasabah_self_registration_rejects_duplicate_membership(self) -> None:
         customer = User.objects.create_user(

@@ -30,17 +30,28 @@ class ActiveRoleProfileTests(APITestCase):
         self.assertEqual(response.data["next_step"], "register_nasabah")
         self.user.refresh_from_db()
         self.assertEqual(self.user.nama, "Nama Baru")
+        # Tidak dikirim berarti dipertahankan, bukan dikosongkan (PIL-565).
+        self.assertEqual(self.user.alamat, "Jl. Test")
         self.assertEqual(self.user.role, User.Role.PENGELOLA)
         self.assertEqual(self.user.roles, [User.Role.PENGELOLA, User.Role.NASABAH])
 
-    def test_active_nasabah_address_validation_does_not_use_primary_pengurus_role(self) -> None:
+    def test_active_nasabah_can_clear_the_address(self) -> None:
+        # PIL-565: alamat opsional, jadi mengirim kosong adalah tindakan
+        # eksplisit pengguna untuk menghapusnya.
         token = AccessToken.for_user(self.user)
         token["role"] = User.Role.NASABAH
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
-        response = self.client.put("/api/v1/onboarding/profile", {"alamat": " "}, format="json")
-        self.assertEqual(response.status_code, 422)
-        self.user.refresh_from_db()
-        self.assertEqual(self.user.alamat, "Jl. Test")
+        for kosong in ("", "   "):
+            with self.subTest(alamat=kosong):
+                User.objects.filter(pk=self.user.pk).update(alamat="Jl. Test")
+
+                response = self.client.put(
+                    "/api/v1/onboarding/profile", {"alamat": kosong}, format="json"
+                )
+
+                self.assertEqual(response.status_code, 200, response.data)
+                self.user.refresh_from_db()
+                self.assertEqual(self.user.alamat, "")
 
     def test_active_pengurus_cannot_repeat_save_even_with_nasabah_primary(self) -> None:
         self.user.role = User.Role.NASABAH
