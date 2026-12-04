@@ -3,8 +3,8 @@
 The management command creates **one main dataset**: 8 banks and 76 PILAH
 password accounts. This is not deployed or run automatically. Credentials
 are written to a separate private TSV file; do not commit, log or share it
-outside the UAT participants. Every account uses the same temporary password,
-`Pilah1234`. These are test credentials, not Google accounts.
+outside the UAT participants. Every account uses the same operator-supplied
+temporary password. These are test credentials, not Google accounts.
 
 ## Accounts
 
@@ -40,6 +40,17 @@ selection may live in the client session; select the bank before each case.
 
 ## Running
 
+Set `UAT_SHARED_PASSWORD` securely in the command environment before generating
+credentials or resetting accounts. Choose a new password that meets the Django
+password policy; do not put it in shell history or commit it. The previously
+published shared password is compromised and must be rotated for existing UAT
+accounts. In Bash, a private prompt avoids placing the value in shell history:
+
+```sh
+read -rs -p "UAT password: " UAT_SHARED_PASSWORD; echo
+export UAT_SHARED_PASSWORD
+```
+
 Generate the private `.txt` file once outside any repository, apply migrations
 to an isolated local SQLite database, and run the command:
 
@@ -60,25 +71,25 @@ cause the command to stop without overwriting data; no reset is performed.
 ### Resetting existing passwords
 
 If the fixture accounts already exist, `set_uat_passwords` sets the shared
-`Pilah1234` password on every account whose email ends with `@example.test`.
+`UAT_SHARED_PASSWORD` value on every account whose email ends with `@example.test`.
 It does not create or delete accounts, and it reports but skips accounts that
-already use the password:
+already use the password. Update the securely distributed credentials after a
+rotation; existing credential files are not rewritten by this command:
 
 ```sh
 python manage.py set_uat_passwords --dry-run
 python manage.py set_uat_passwords
 ```
 
-Only the dedicated `@example.test` addresses are touched, so real accounts are
-never affected. The shared password is not suitable for a production runtime;
-use the per-account strong passwords described below instead.
+Only accounts with the dedicated `@example.test` suffix are touched. Use a
+strong password and restrict access to environments containing these accounts.
 
 ### Production (manual only)
 
 Run inside the production runtime with `DEBUG=false` and
 `PILAH_ENVIRONMENT=production`.
 
-Use the shared `Pilah1234` password from `--generate-credentials-only`. Keep the
+Use the shared password from `--generate-credentials-only`. Keep the
 same account codes and `example.test` addresses. Back up the database and start
 with:
 
@@ -93,7 +104,7 @@ without `--dry-run`. No automatic cleanup or deployment hook is provided.
 
 ## UAT execution considerations
 
-All 76 UAT accounts share the same temporary password, `Pilah1234`. Use them
+All 76 UAT accounts share the operator-supplied temporary password. Use them
 only on an access-restricted staging instance, distribute the credential file
 and individual print copies privately, and remove or disable these fixture
 accounts when UAT is over. Do not attach credentials to a public

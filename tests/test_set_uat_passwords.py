@@ -1,3 +1,4 @@
+import secrets
 from io import StringIO
 from unittest.mock import patch
 
@@ -6,12 +7,17 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
-from api.management.commands.seed_uat_sprint4 import UAT_PASSWORD
 from api.models import User
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
 class SetUatPasswordsTests(TestCase):
+    def setUp(self) -> None:
+        self.password = secrets.token_urlsafe(24)
+        env = patch.dict("os.environ", {"UAT_SHARED_PASSWORD": self.password})
+        env.start()
+        self.addCleanup(env.stop)
+
     def create_user(self, email: str, password: str) -> User:
         return User.objects.create_user(email=email, password=password, nama=email)
 
@@ -28,7 +34,7 @@ class SetUatPasswordsTests(TestCase):
 
         uat.refresh_from_db()
         other.refresh_from_db()
-        self.assertTrue(uat.check_password(UAT_PASSWORD))
+        self.assertTrue(uat.check_password(self.password))
         self.assertTrue(other.check_password("old-password-2"))
 
     def test_dry_run_reports_without_saving(self) -> None:
@@ -38,10 +44,10 @@ class SetUatPasswordsTests(TestCase):
 
         user.refresh_from_db()
         self.assertIn("Would update 1 of 1", output)
-        self.assertFalse(user.check_password(UAT_PASSWORD))
+        self.assertFalse(user.check_password(self.password))
 
     def test_accounts_already_using_the_password_are_skipped(self) -> None:
-        self.create_user("u-r01@example.test", UAT_PASSWORD)
+        self.create_user("u-r01@example.test", self.password)
 
         output = self.run_command()
 
@@ -49,8 +55,16 @@ class SetUatPasswordsTests(TestCase):
 
     def test_invalid_shared_password_is_rejected(self) -> None:
         with patch(
-            "api.management.commands.set_uat_passwords.validate_password",
+            "api.management.commands.seed_uat_sprint4.validate_password",
             side_effect=ValidationError("invalid"),
         ):
             with self.assertRaisesMessage(CommandError, "does not meet the password policy"):
                 self.run_command()
+
+    def test_missing_shared_password_does_not_update_accounts(self) -> None:
+        user = self.create_user("u-r01@example.test", "old-password-1")
+        with patch.dict("os.environ", {"UAT_SHARED_PASSWORD": ""}):
+            with self.assertRaisesMessage(CommandError, "Set UAT_SHARED_PASSWORD"):
+                self.run_command()
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("old-password-1"))
