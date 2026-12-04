@@ -75,14 +75,10 @@ use the per-account strong passwords described below instead.
 
 ### Production (manual only)
 
-Run inside the approved production runtime with `DEBUG=false` and
-`PILAH_ENVIRONMENT=production`. The same fixture is used: active synthetic
-banks can appear in the live directory, and synthetic activity can affect
-reports. Get approval for the test window and agree on who will disable the
-accounts and remove the fixture afterward before committing the seed.
+Run inside the production runtime with `DEBUG=false` and
+`PILAH_ENVIRONMENT=production`.
 
-Use a private TSV with distinct, randomly generated strong passwords instead
-of the shared `Pilah1234` password from `--generate-credentials-only`. Keep the
+Use the shared `Pilah1234` password from `--generate-credentials-only`. Keep the
 same account codes and `example.test` addresses. Back up the database and start
 with:
 
