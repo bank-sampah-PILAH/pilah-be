@@ -10,13 +10,11 @@ from argparse import ArgumentParser
 from typing import Any
 
 from django.contrib.auth.hashers import make_password
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 
-from api.management.commands.seed_uat_sprint4 import UAT_PASSWORD
+from api.management.commands.seed_uat_sprint4 import shared_uat_password
 from api.models import User
 
 UAT_EMAIL_SUFFIX = "@example.test"
@@ -33,12 +31,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        try:
-            validate_password(UAT_PASSWORD)
-        except ValidationError as exc:
-            raise CommandError("UAT password does not meet the password policy.") from exc
+        password = shared_uat_password()
         accounts = User.objects.filter(email__iendswith=UAT_EMAIL_SUFFIX).only("pk", "password")
-        affected = [user.pk for user in accounts if not user.check_password(UAT_PASSWORD)]
+        affected = [user.pk for user in accounts if not user.check_password(password)]
         if options["dry_run"]:
             self.stdout.write(
                 f"Would update {len(affected)} of {accounts.count()} @example.test accounts."
@@ -49,7 +44,7 @@ class Command(BaseCommand):
             return
         with transaction.atomic():
             User.objects.filter(pk__in=affected).update(
-                password=make_password(UAT_PASSWORD),
+                password=make_password(password),
                 updated_at=timezone.now(),
             )
         self.stdout.write(self.style.SUCCESS(f"Updated {len(affected)} @example.test accounts."))

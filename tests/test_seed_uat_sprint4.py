@@ -1,4 +1,5 @@
 import csv
+import secrets
 from collections import Counter
 from io import StringIO
 from pathlib import Path
@@ -32,6 +33,10 @@ from apps.authentication.services import AuthService
 )
 class Sprint4SeedTests(TestCase):
     def setUp(self) -> None:
+        self.password = secrets.token_urlsafe(24)
+        env = patch.dict("os.environ", {"UAT_SHARED_PASSWORD": self.password})
+        env.start()
+        self.addCleanup(env.stop)
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.credentials = Path(self.directory.name) / "credentials.txt"
@@ -244,7 +249,25 @@ class Sprint4SeedTests(TestCase):
         with path.open(encoding="utf-8", newline="") as source:
             rows = list(csv.DictReader(source, delimiter="\t"))
         self.assertEqual(len(rows), 76)
-        self.assertEqual({row["password"] for row in rows}, {"Pilah1234"})
+        self.assertEqual({row["password"] for row in rows}, {self.password})
+
+    def test_missing_shared_password_does_not_create_file(self) -> None:
+        path = self.credentials.parent / "missing-secret.txt"
+        with patch.dict("os.environ", {"UAT_SHARED_PASSWORD": ""}):
+            with self.assertRaisesMessage(CommandError, "Set UAT_SHARED_PASSWORD"):
+                create_credentials(path)
+        self.assertFalse(path.exists())
+
+    def test_invalid_tsv_password_does_not_create_file(self) -> None:
+        path = self.credentials.parent / "invalid-format.txt"
+        for password in (" leading", "trailing ", "in\tbetween", "in\nbetween"):
+            with (
+                self.subTest(password=password),
+                patch.dict("os.environ", {"UAT_SHARED_PASSWORD": password}),
+            ):
+                with self.assertRaisesMessage(CommandError, "Set UAT_SHARED_PASSWORD"):
+                    create_credentials(path)
+                self.assertFalse(path.exists())
 
     def test_credential_generation_rejects_invalid_shared_password(self) -> None:
         path = self.credentials.parent / "invalid.txt"

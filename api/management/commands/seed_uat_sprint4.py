@@ -47,19 +47,30 @@ CODES = tuple(
     + [f"M{i}" for i in range(1, 5)]
 )
 HEADERS = ("kode", "email", "password")
-UAT_PASSWORD = "Pilah1234"
 
 
 def uid(*parts: str) -> UUID:
     return uuid5(NAMESPACE, "/".join(parts))
 
 
-def create_credentials(path: Path) -> None:
-    """Write once with owner-only permissions; never replace existing secrets."""
+def shared_uat_password() -> str:
+    """Read the operator-supplied password without providing a public default."""
+    password = os.environ.get("UAT_SHARED_PASSWORD", "")
+    if not password or password != password.strip() or any(c in password for c in "\t\r\n"):
+        raise CommandError(
+            "Set UAT_SHARED_PASSWORD to a nonempty password without surrounding "
+            "whitespace or control characters."
+        )
     try:
-        validate_password(UAT_PASSWORD)
+        validate_password(password)
     except ValidationError as exc:
         raise CommandError("UAT password does not meet the password policy.") from exc
+    return password
+
+
+def create_credentials(path: Path) -> None:
+    """Write once with owner-only permissions; never replace existing secrets."""
+    password = shared_uat_password()
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -69,7 +80,7 @@ def create_credentials(path: Path) -> None:
             for group in SETS:
                 for code in CODES:
                     email = f"{code.lower()}@example.test"
-                    writer.writerow((f"{group}-{code}", email, UAT_PASSWORD))
+                    writer.writerow((f"{group}-{code}", email, password))
     except OSError as exc:
         raise CommandError(f"Unable to create credential file: {exc.strerror}") from exc
 
