@@ -633,8 +633,6 @@ class OnboardingService:
         OnboardingService.lock_account(user)
         if User.Role.NASABAH not in user.roles and User.Role.PENGELOLA not in user.roles:
             raise PermissionError("Hanya nasabah atau pengurus yang dapat mengajukan keanggotaan")
-        if not user.alamat.strip():
-            raise ValueError("Lengkapi alamat pada profil Anda terlebih dahulu")
 
         bank = BankSampah.objects.filter(id=payload["bank_sampah_id"]).first()
         if (

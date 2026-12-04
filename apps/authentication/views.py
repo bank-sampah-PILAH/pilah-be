@@ -276,12 +276,7 @@ class CompleteProfileView(APIView):
             if auth is not None and auth.get("role") is not None
             else None
         )
-        serializer = UserProfileSerializer(
-            current_user(request),
-            data=request.data,
-            partial=True,
-            context={"active_role": token_role(current_user(request), request.auth)},
-        )
+        serializer = UserProfileSerializer(current_user(request), data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         try:
             user = OnboardingService.complete_profile(
