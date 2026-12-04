@@ -127,3 +127,77 @@ class AlamatOpsionalPengurusTests(APITestCase):
                     self.assertEqual(response.data["errors"]["alamat"], PESAN_TERLALU_PENDEK)
                     nasabah.refresh_from_db()
                     self.assertEqual(nasabah.alamat, ALAMAT)
+
+
+class AlamatOpsionalSinkronTests(APITestCase):
+    """Alamat akun yang kosong bukan data: catatan bank sampah dipertahankan."""
+
+    def setUp(self) -> None:
+        bank = BankSampah.objects.create(nama="Bank Nasabah", alamat="Depok", kota="Depok")
+        pengelola = User.objects.create_user(
+            email="pengurus@example.test",
+            nama="Pengurus",
+            bank_sampah=bank,
+            is_profile_complete=True,
+            is_primary_pengelola=True,
+        )
+        self.akun = User.objects.create_user(
+            email="budi@example.com",
+            nama="Budi Santosa Putra",
+            role=User.Role.NASABAH,
+            jenis_kelamin=User.Gender.MALE,
+            no_hp="+6281234567890",
+        )
+        self.nasabah = Nasabah.objects.create(
+            bank_sampah=bank,
+            user=self.akun,
+            nomor="NAS-001",
+            nama="Budi Santoso",
+            jenis_kelamin=Nasabah.Gender.MALE,
+            no_hp="+6281234567890",
+            email="budi@example.com",
+            alamat=ALAMAT,
+        )
+        self.client.force_authenticate(pengelola)
+        self.detail_url = f"{URL}/{self.nasabah.id}"
+
+    def _atur_alamat(self, akun: str, catatan: str) -> None:
+        User.objects.filter(pk=self.akun.pk).update(alamat=akun)
+        Nasabah.objects.filter(pk=self.nasabah.pk).update(alamat=catatan)
+
+    def test_an_empty_account_alamat_is_not_reported_as_a_difference(self) -> None:
+        for kosong in ("", "   "):
+            with self.subTest(alamat=kosong):
+                self._atur_alamat(akun=kosong, catatan=ALAMAT)
+
+                response = self.client.get(self.detail_url)
+
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["profil_berbeda"], ["nama"])
+                self.assertEqual(response.data["profil_akun"]["alamat"], kosong)
+
+    def test_sync_keeps_the_banks_alamat_when_the_account_has_none(self) -> None:
+        for kosong in ("", "   "):
+            with self.subTest(alamat=kosong):
+                self._atur_alamat(akun=kosong, catatan=ALAMAT)
+
+                response = self.client.post(f"{self.detail_url}/sinkron-profil")
+
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["alamat"], ALAMAT)
+                self.assertEqual(response.data["profil_berbeda"], [])
+                self.nasabah.refresh_from_db()
+                self.assertEqual(self.nasabah.alamat, ALAMAT)
+                self.assertEqual(self.nasabah.nama, "Budi Santosa Putra")
+
+    def test_a_filled_account_alamat_is_still_a_difference_and_is_copied(self) -> None:
+        self._atur_alamat(akun="Jl. Melati No. 99", catatan="")
+
+        before = self.client.get(self.detail_url)
+        after = self.client.post(f"{self.detail_url}/sinkron-profil")
+
+        self.assertIn("alamat", before.data["profil_berbeda"])
+        self.assertEqual(after.status_code, 200, after.data)
+        self.assertEqual(after.data["profil_berbeda"], [])
+        self.nasabah.refresh_from_db()
+        self.assertEqual(self.nasabah.alamat, "Jl. Melati No. 99")
