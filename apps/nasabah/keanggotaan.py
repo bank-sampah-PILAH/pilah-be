@@ -105,15 +105,25 @@ def profil_akun(nasabah: Nasabah) -> dict[str, Any] | None:
     return {field: getattr(user, field) for field in FIELD_PROFIL}
 
 
+def _profil_tersalin(nasabah: Nasabah) -> dict[str, Any]:
+    """Isi akun yang berlaku bagi catatan bank sampah ini; kosong tanpa akun.
+
+    Alamat opsional (PIL-565), jadi alamat akun yang kosong bukan data dan tidak
+    menimpa catatan pengurus. Perbandingan dan penyalinan memakai fungsi yang
+    sama, supaya pengurus tidak melihat perbedaan yang tidak bisa disinkronkan.
+    """
+    akun = profil_akun(nasabah) or {}
+    if not akun.get("alamat", "").strip():
+        akun.pop("alamat", None)
+    return akun
+
+
 def profil_berbeda(nasabah: Nasabah) -> list[str]:
     """Field yang isinya di catatan bank sampah berbeda dari profil akun."""
-    akun = profil_akun(nasabah)
-    if akun is None:
-        return []
     return [
         field
-        for field in FIELD_PROFIL
-        if _nilai_banding(field, akun[field]) != _nilai_banding(field, getattr(nasabah, field))
+        for field, nilai in _profil_tersalin(nasabah).items()
+        if _nilai_banding(field, nilai) != _nilai_banding(field, getattr(nasabah, field))
     ]
 
 
@@ -134,8 +144,8 @@ def sinkronkan_dari_akun(nasabah: Nasabah) -> None:
     Satu arah saja, dan hanya untuk baris ini: nomor anggota, email, dan status
     tidak disentuh, begitu pula akun dan keanggotaan di bank sampah lain.
     """
-    akun = profil_akun(nasabah)
-    if akun is None:
+    akun = _profil_tersalin(nasabah)
+    if not akun:
         return
     for field, nilai in akun.items():
         setattr(nasabah, field, nilai)
