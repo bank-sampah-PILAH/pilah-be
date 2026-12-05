@@ -65,6 +65,20 @@ class BankRegistrationApiTests(APITestCase):
             ["Ukuran foto kegiatan maksimal 5 MB"],
         )
 
+    def test_bank_address_stays_required(self) -> None:
+        # PIL-565 made the Nasabah address optional, not the bank's.
+        tanpa_alamat = {key: value for key, value in REGISTRATION.items() if key != "alamat"}
+        cases = [tanpa_alamat, {**REGISTRATION, "alamat": ""}, {**REGISTRATION, "alamat": "Jl. A"}]
+        for body in cases:
+            with self.subTest(alamat=body.get("alamat")):
+                response = self.client.post(
+                    self.url, {**body, "foto_kegiatan": _photo()}, format="multipart"
+                )
+
+                self.assertEqual(response.status_code, 422, response.data)
+                self.assertIn("alamat", response.data["errors"])
+                self.assertFalse(BankSampah.objects.exists())
+
     def test_already_active_bank_cannot_register_again(self) -> None:
         bank = BankSampah.objects.create(nama="Bank Aktif", alamat="x", kota="Depok")
         self.pengelola.bank_sampah = bank
