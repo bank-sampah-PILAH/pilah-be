@@ -201,3 +201,32 @@ class AlamatOpsionalSinkronTests(APITestCase):
         self.assertEqual(after.data["profil_berbeda"], [])
         self.nasabah.refresh_from_db()
         self.assertEqual(self.nasabah.alamat, "Jl. Melati No. 99")
+
+
+class AlamatOpsionalProfilAkunTests(APITestCase):
+    """Nasabah menyimpan profilnya sendiri: alamat kosong diterima."""
+
+    def setUp(self) -> None:
+        self.user = User.objects.create_user(
+            email="siti@example.test",
+            nama="Siti Aminah",
+            role=User.Role.NASABAH,
+            alamat=ALAMAT,
+        )
+        self.client.force_authenticate(self.user)
+        self.url = "/api/v1/nasabah/me/profil"
+
+    def test_the_nasabah_can_clear_their_own_alamat(self) -> None:
+        response = self.client.patch(self.url, {"alamat": ""}, format="json")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["alamat"], "")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.alamat, "")
+
+    def test_the_alamat_is_kept_when_it_is_not_sent(self) -> None:
+        response = self.client.patch(self.url, {"nama": "Siti A."}, format="json")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.alamat, ALAMAT)
