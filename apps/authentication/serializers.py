@@ -54,21 +54,6 @@ class UserProfileSerializer(ProfilFieldRules, serializers.ModelSerializer[Model]
     def allowed_genders(self) -> tuple[str, ...]:
         return (User.Gender.MALE, User.Gender.FEMALE)
 
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        # alamat is only meaningful (and required) for nasabah accounts —
-        # pengelola give their organization's address on a
-        # separate step and have no use for a personal one here.
-        instance = self.instance
-        if (
-            isinstance(instance, User)
-            and self.context.get("active_role", instance.role) == User.Role.NASABAH
-        ):
-            alamat = attrs.get("alamat", instance.alamat).strip()
-            if not alamat:
-                raise serializers.ValidationError({"alamat": "Alamat wajib diisi"})
-            attrs["alamat"] = alamat
-        return attrs
-
 
 class GoogleAuthSerializer(serializers.Serializer[Any]):
     id_token = serializers.CharField(required=True)

@@ -74,9 +74,10 @@ class NasabahSerializer(ProfilFieldRules, serializers.ModelSerializer[Model]):
         return (Nasabah.Gender.MALE, Nasabah.Gender.FEMALE)
 
     def validate_alamat(self, value: Any) -> Any:
+        # Opsional (PIL-565): kosong diterima, tetapi yang diisi harus utuh.
         value = value.strip()
-        if len(value) < 10:
-            raise serializers.ValidationError("Alamat wajib diisi")
+        if value and len(value) < 10:
+            raise serializers.ValidationError("Alamat minimal 10 karakter")
         return value
 
     def get_punya_akun(self, obj: Any) -> bool:

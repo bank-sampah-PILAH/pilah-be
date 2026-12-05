@@ -15,7 +15,7 @@ from typing import Any, Final, Mapping
 from django.db.models import QuerySet
 from rest_framework.exceptions import ValidationError
 
-from api.models import BankSampah, Nasabah
+from api.models import BankSampah, Nasabah, User
 from shared_kernel.validators import normalize_indonesian_phone
 
 # Syarat sebuah keanggotaan dapat dibuka: empat kondisi yang dipakai endpoint
@@ -105,15 +105,27 @@ def profil_akun(nasabah: Nasabah) -> dict[str, Any] | None:
     return {field: getattr(user, field) for field in FIELD_PROFIL}
 
 
+def profil_tersalin(user: User) -> dict[str, Any]:
+    """Isi akun yang boleh ditulis ke catatan keanggotaan yang sudah ada.
+
+    Alamat opsional (PIL-565), jadi alamat akun yang kosong bukan data dan tidak
+    menimpa catatan bank sampah. Sinkron profil, perbandingannya, dan ajukan
+    ulang memakai fungsi ini, supaya aturannya tidak bercabang.
+    """
+    profil = {field: getattr(user, field) for field in FIELD_PROFIL}
+    if not user.alamat.strip():
+        del profil["alamat"]
+    return profil
+
+
 def profil_berbeda(nasabah: Nasabah) -> list[str]:
     """Field yang isinya di catatan bank sampah berbeda dari profil akun."""
-    akun = profil_akun(nasabah)
-    if akun is None:
+    if nasabah.user is None:
         return []
     return [
         field
-        for field in FIELD_PROFIL
-        if _nilai_banding(field, akun[field]) != _nilai_banding(field, getattr(nasabah, field))
+        for field, nilai in profil_tersalin(nasabah.user).items()
+        if _nilai_banding(field, nilai) != _nilai_banding(field, getattr(nasabah, field))
     ]
 
 
@@ -134,9 +146,9 @@ def sinkronkan_dari_akun(nasabah: Nasabah) -> None:
     Satu arah saja, dan hanya untuk baris ini: nomor anggota, email, dan status
     tidak disentuh, begitu pula akun dan keanggotaan di bank sampah lain.
     """
-    akun = profil_akun(nasabah)
-    if akun is None:
+    if nasabah.user is None:
         return
+    akun = profil_tersalin(nasabah.user)
     for field, nilai in akun.items():
         setattr(nasabah, field, nilai)
     nasabah.save(update_fields=[*akun, "updated_at"])

@@ -33,7 +33,7 @@ class Nasabah(TimestampedModel):
     nama = models.CharField(max_length=100)
     jenis_kelamin = models.CharField(max_length=20, choices=Gender.choices, blank=True)
     tanggal_lahir = models.DateField(blank=True, null=True)
-    alamat = models.TextField()
+    alamat = models.TextField(blank=True)
     no_hp = models.CharField(max_length=20)
     email = models.EmailField()
     tanggal_daftar = models.DateField(default=timezone.localdate)

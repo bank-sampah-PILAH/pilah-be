@@ -42,6 +42,12 @@
   menyamakan catatannya dengan `POST /nasabah/{id}/sinkron-profil`. Salinan itu
   satu arah (akun ke baris), hanya untuk bank sampah pemanggil, dan sesudahnya
   catatan tetap dapat disunting. Jangan menambah penyalinan otomatis.
+- Alamat nasabah opsional (PIL-565, menggantikan kewajiban dari PIL-539 dan
+  PIL-541). Pada lengkapi-profil dan ubah data, `alamat` yang tidak dikirim
+  dipertahankan dan `""` mengosongkannya; yang diisi pengurus tetap minimal 10
+  karakter. Alamat akun yang kosong tidak dihitung sebagai perbedaan, dan tidak
+  menimpa catatan yang sudah ada lewat `sinkron-profil` maupun ajukan ulang
+  setelah ditolak. Alamat bank sampah tetap wajib saat pendaftaran.
 - Nomor HP unik per bank sampah pada tabel keanggotaan saja, dan hanya
   diperiksa pada baris yang sedang ditulis. `User.no_hp` tidak unik.
 - Respons nasabah membawa `punya_akun` (read-only) supaya klien dapat
