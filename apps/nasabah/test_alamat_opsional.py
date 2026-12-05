@@ -230,3 +230,53 @@ class AlamatOpsionalProfilAkunTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.user.refresh_from_db()
         self.assertEqual(self.user.alamat, ALAMAT)
+
+
+class AlamatOpsionalAjukanUlangTests(APITestCase):
+    """Ajukan ulang menulis ke baris yang sudah ada, jadi aturannya sama dengan sinkron."""
+
+    def setUp(self) -> None:
+        self.bank = BankSampah.objects.create(nama="Bank Nasabah", alamat="Depok", kota="Depok")
+        self.akun = User.objects.create_user(
+            email="budi@example.com",
+            nama="Budi Santosa Putra",
+            role=User.Role.NASABAH,
+            jenis_kelamin=User.Gender.MALE,
+            no_hp="+6281234567890",
+            is_profile_complete=True,
+        )
+        self.client.force_authenticate(self.akun)
+
+    def _ajukan_ulang(self, alamat_akun: str) -> Nasabah:
+        """Baris ditolak yang menyimpan alamat, lalu pemiliknya mengajukan lagi."""
+        User.objects.filter(pk=self.akun.pk).update(alamat=alamat_akun)
+        Nasabah.objects.filter(bank_sampah=self.bank).delete()
+        nasabah = Nasabah.objects.create(
+            bank_sampah=self.bank,
+            user=self.akun,
+            nomor="NAS-001",
+            nama="Budi Santoso",
+            no_hp="+6281234567890",
+            email="budi@example.com",
+            alamat=ALAMAT,
+            status=Nasabah.Status.REJECTED,
+        )
+
+        response = self.client.post(
+            "/api/v1/onboarding/nasabah", {"bank_sampah_id": str(self.bank.id)}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        nasabah.refresh_from_db()
+        self.assertEqual(response.data["alamat"], nasabah.alamat)
+        self.assertEqual(nasabah.status, Nasabah.Status.PENDING)
+        self.assertEqual(nasabah.nama, "Budi Santosa Putra")
+        return nasabah
+
+    def test_reapply_keeps_the_banks_alamat_when_the_account_has_none(self) -> None:
+        for kosong in ("", "   "):
+            with self.subTest(alamat=kosong):
+                self.assertEqual(self._ajukan_ulang(kosong).alamat, ALAMAT)
+
+    def test_reapply_still_copies_a_filled_account_alamat(self) -> None:
+        self.assertEqual(self._ajukan_ulang("Jl. Melati No. 99").alamat, "Jl. Melati No. 99")
