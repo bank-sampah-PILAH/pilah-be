@@ -13,6 +13,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from api.models import BankSampah, Nasabah, NasabahApprovalLog, Saldo, User, UserRoleChangeLog
+from apps.nasabah.api import profil_tersalin
 from shared_kernel.permissions import (
     email_verification_exempt_allowlist,
     is_app_superadmin_allowlisted,
@@ -604,11 +605,7 @@ class OnboardingService:
                 updated = Nasabah.objects.filter(
                     pk=own_record.pk, status=Nasabah.Status.REJECTED
                 ).update(
-                    nama=user.nama,
-                    jenis_kelamin=user.jenis_kelamin,
-                    tanggal_lahir=user.tanggal_lahir,
-                    alamat=user.alamat,
-                    no_hp=user.no_hp,
+                    **profil_tersalin(user),
                     status=Nasabah.Status.PENDING,
                     is_active=True,
                     updated_at=timezone.now(),
