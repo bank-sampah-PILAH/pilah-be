@@ -7,14 +7,16 @@ row lock must already be inside @transaction.atomic.
 
 from collections.abc import Iterable
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from django.db.models import F, Q, QuerySet, Value
 from django.db.models.functions import Coalesce
 from rest_framework.request import Request
 
-from api.models import BankSampah, Nasabah
+from api.models import BankSampah, Nasabah, User
 from apps.nasabah.keanggotaan import filter_dapat_dibuka as _filter_dapat_dibuka
+from apps.nasabah.keanggotaan import profil_tersalin as _profil_tersalin
 
 
 def filter_dapat_dibuka(keanggotaan: QuerySet[Nasabah]) -> QuerySet[Nasabah]:
@@ -31,6 +33,15 @@ def filter_dapat_dibuka(keanggotaan: QuerySet[Nasabah]) -> QuerySet[Nasabah]:
     as dead to a static analyser, however the alias is spelled.
     """
     return _filter_dapat_dibuka(keanggotaan)
+
+
+def profil_tersalin(user: User) -> dict[str, Any]:
+    """What an account may write onto an existing membership row (PIL-565).
+
+    For apps/authentication, which refreshes a rejected row on reapply. The
+    rule lives once, in apps.nasabah.keanggotaan; this delegates.
+    """
+    return _profil_tersalin(user)
 
 
 def _eligible_in(bank: BankSampah) -> QuerySet[Nasabah]:
