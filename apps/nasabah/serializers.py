@@ -146,7 +146,10 @@ class NasabahSelfRegistrationSerializer(serializers.Serializer[Any]):
     Only `bank_sampah_id` is asked for here: `nama`, `jenis_kelamin`,
     `tanggal_lahir`, `no_hp`, and `alamat` were already collected on the
     shared `complete_profile` onboarding step and are copied from the User
-    by the service.
+    by the service. `alamat` is optional there (PIL-565), so the account may
+    hold an empty one and the new membership row then starts with an empty
+    `alamat` too. On a reapply after a rejection, an empty account `alamat`
+    leaves the row's stored one as it is (`apps.nasabah.keanggotaan.profil_tersalin`).
     """
 
     bank_sampah_id = serializers.UUIDField()
