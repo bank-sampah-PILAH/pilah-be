@@ -280,3 +280,172 @@ class AlamatOpsionalAjukanUlangTests(APITestCase):
 
     def test_reapply_still_copies_a_filled_account_alamat(self) -> None:
         self.assertEqual(self._ajukan_ulang("Jl. Melati No. 99").alamat, "Jl. Melati No. 99")
+
+
+class AlamatAkunBebasPanjangTests(APITestCase):
+    """Sisi akun menerima alamat berapa pun panjangnya, sisi keanggotaan tidak.
+
+    Ini disengaja dan dikunci di sini supaya perilakunya terdokumentasi. Alamat
+    di akun (`User`) bebas (free-form): `UserProfileSerializer` dan
+    `NasabahProfileSerializer` tidak punya aturan panjang, jadi "Jl. A" sah.
+    Alamat di catatan keanggotaan (`Nasabah`) yang disunting Pengurus wajib
+    minimal 10 karakter (`NasabahSerializer.validate_alamat`). Akibatnya nilai
+    pendek dari akun dapat disalin ke catatan lewat sinkron-profil atau ajukan
+    ulang, dan baru ditolak bila Pengurus menyimpan ulang catatan itu tanpa
+    mengubah alamatnya.
+
+    Penyeragaman aturan 10 karakter adalah keputusan produk dan diusulkan
+    sebagai issue terpisah, bukan bagian dari PIL-565. Tes ini sengaja gagal
+    bila seseorang mengetatkan satu sisi saja, supaya keputusannya disadari.
+    """
+
+    PENDEK = ("a", "Jl. A", "Jl. Mawar", "  Jl. A    ")
+
+    def setUp(self) -> None:
+        self.user = User.objects.create_user(
+            email="siti@example.test",
+            nama="Siti Aminah",
+            role=User.Role.NASABAH,
+            jenis_kelamin=User.Gender.FEMALE,
+            no_hp="+6281234567891",
+            alamat=ALAMAT,
+            is_profile_complete=True,
+        )
+        self.client.force_authenticate(self.user)
+
+    def test_onboarding_profile_accepts_a_short_alamat(self) -> None:
+        for pendek in self.PENDEK:
+            with self.subTest(alamat=pendek):
+                response = self.client.put(
+                    "/api/v1/onboarding/profile", {"alamat": pendek}, format="json"
+                )
+
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["alamat"], pendek.strip())
+                self.user.refresh_from_db()
+                self.assertEqual(self.user.alamat, pendek.strip())
+
+    def test_own_profile_accepts_a_short_alamat(self) -> None:
+        for pendek in self.PENDEK:
+            with self.subTest(alamat=pendek):
+                response = self.client.patch(
+                    "/api/v1/nasabah/me/profil", {"alamat": pendek}, format="json"
+                )
+
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["alamat"], pendek.strip())
+                self.user.refresh_from_db()
+                self.assertEqual(self.user.alamat, pendek.strip())
+
+    def test_the_same_short_alamat_is_still_refused_on_the_pengurus_side(self) -> None:
+        bank = BankSampah.objects.create(nama="Bank Nasabah", alamat="Depok", kota="Depok")
+        pengurus = User.objects.create_user(
+            email="pengurus@example.test",
+            nama="Pengurus",
+            bank_sampah=bank,
+            is_profile_complete=True,
+            is_primary_pengelola=True,
+        )
+        catatan = Nasabah.objects.create(
+            bank_sampah=bank,
+            user=self.user,
+            nomor="NAS-001",
+            nama="Siti Aminah",
+            no_hp="+6281234567891",
+            email="siti@example.test",
+            alamat=ALAMAT,
+        )
+        self.client.patch("/api/v1/nasabah/me/profil", {"alamat": "Jl. A"}, format="json")
+        self.client.force_authenticate(pengurus)
+
+        response = self.client.patch(
+            f"{URL}/{catatan.id}", {"alamat": self.user.alamat}, format="json"
+        )
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.alamat, "Jl. A")
+        self.assertEqual(response.status_code, 422, response.data)
+        self.assertEqual(response.data["errors"]["alamat"], PESAN_TERLALU_PENDEK)
+        catatan.refresh_from_db()
+        self.assertEqual(catatan.alamat, ALAMAT)
+
+
+class AlamatOpsionalAlurLengkapTests(APITestCase):
+    """Alur sebenarnya lewat endpoint: Nasabah mengosongkan alamat akunnya, lalu
+    Pengurus menyinkronkan. Alamat yang diisi Pengurus di catatan bank sampah
+    harus bertahan, sedangkan field profil lain ikut tersinkron."""
+
+    def setUp(self) -> None:
+        self.bank = BankSampah.objects.create(nama="Bank Nasabah", alamat="Depok", kota="Depok")
+        self.pengurus = User.objects.create_user(
+            email="pengurus@example.test",
+            nama="Pengurus",
+            bank_sampah=self.bank,
+            is_profile_complete=True,
+            is_primary_pengelola=True,
+        )
+        self.akun = User.objects.create_user(
+            email="budi@example.com",
+            nama="Budi Santoso",
+            role=User.Role.NASABAH,
+            jenis_kelamin=User.Gender.MALE,
+            no_hp="+6281234567890",
+            alamat="Jl. Melati No. 99",
+            is_profile_complete=True,
+        )
+        # Catatan beralamat yang diisi Pengurus di lapangan, tertaut ke akun.
+        self.catatan = Nasabah.objects.create(
+            bank_sampah=self.bank,
+            user=self.akun,
+            nomor="NAS-001",
+            nama="Budi Santoso",
+            jenis_kelamin=Nasabah.Gender.MALE,
+            no_hp="+6281234567890",
+            email="budi@example.com",
+            alamat=ALAMAT,
+        )
+
+    def _sebagai(self, user: User) -> None:
+        self.client.force_authenticate(user)
+
+    def test_clearing_the_account_alamat_then_syncing_keeps_the_banks_alamat(self) -> None:
+        # 1. Nasabah mengosongkan alamat akunnya dan mengubah satu field lain.
+        self._sebagai(self.akun)
+        profil = self.client.patch(
+            "/api/v1/nasabah/me/profil",
+            {"alamat": "", "nama": "Budi Santosa Putra"},
+            format="json",
+        )
+        self.assertEqual(profil.status_code, 200, profil.data)
+        self.assertEqual(profil.data["alamat"], "")
+        self.assertEqual(profil.data["nama"], "Budi Santosa Putra")
+        self.assertEqual(User.objects.get(pk=self.akun.pk).alamat, "")
+        # Menyimpan profil sendiri tidak menyentuh catatan bank sampah.
+        self.catatan.refresh_from_db()
+        self.assertEqual((self.catatan.nama, self.catatan.alamat), ("Budi Santoso", ALAMAT))
+
+        # 2. Pengurus melihat hanya nama yang berbeda: alamat akun yang kosong
+        #    bukan perbedaan yang bisa disinkronkan.
+        self._sebagai(self.pengurus)
+        detail = self.client.get(f"{URL}/{self.catatan.id}")
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data["profil_akun"]["alamat"], "")
+        self.assertEqual(detail.data["profil_berbeda"], ["nama"])
+
+        # 3. Pengurus menyinkronkan.
+        sinkron = self.client.post(f"{URL}/{self.catatan.id}/sinkron-profil")
+
+        # 4. Alamat akun tetap kosong, alamat catatan tetap ada, nama tersinkron,
+        #    dan tidak ada perbedaan tersisa. Diperiksa juga langsung di database.
+        self.assertEqual(sinkron.status_code, 200, sinkron.data)
+        self.assertEqual(sinkron.data["alamat"], ALAMAT)
+        self.assertEqual(sinkron.data["nama"], "Budi Santosa Putra")
+        self.assertEqual(sinkron.data["profil_berbeda"], [])
+        self.assertEqual(sinkron.data["profil_akun"]["alamat"], "")
+        akun_db = User.objects.values("alamat", "nama").get(pk=self.akun.pk)
+        catatan_db = Nasabah.objects.values("alamat", "nama", "status").get(pk=self.catatan.pk)
+        self.assertEqual(akun_db, {"alamat": "", "nama": "Budi Santosa Putra"})
+        self.assertEqual(
+            catatan_db,
+            {"alamat": ALAMAT, "nama": "Budi Santosa Putra", "status": Nasabah.Status.APPROVED},
+        )
