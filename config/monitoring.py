@@ -30,4 +30,3 @@ def configure_sentry(*, debug: bool) -> None:
             "http_headers": {"request": {"mode": "off"}},
         },
     )
-
