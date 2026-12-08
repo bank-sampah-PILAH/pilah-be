@@ -2,10 +2,12 @@
 
 from datetime import timedelta
 
+from django.core.cache import caches
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.bank_sampah.views import PreviewInviteView
 from tests.regression.helpers import RegressionTestCase
 
 
@@ -148,6 +150,24 @@ class MembershipRegressionTests(RegressionTestCase):
             self.client.post("/api/v1/invites/accept", {"token": token}, format="json").status_code,
             200,
         )
+
+    def test_anonymous_preview_uses_shared_throttle_and_returns_429(self) -> None:
+        generated = self.client.post("/api/v1/team/invite", {}, format="json")
+        visitor = APIClient()
+        rate_limit_cache = caches["auth_rate_limit"]
+        rate_limit_cache.clear()
+        self.addCleanup(rate_limit_cache.clear)
+
+        throttle = PreviewInviteView().get_throttles()[0]
+        self.assertIs(getattr(throttle, "cache", None), rate_limit_cache)
+        responses = [
+            visitor.post(
+                "/api/v1/invites/preview", {"token": generated.data["token"]}, format="json"
+            )
+            for _ in range(21)
+        ]
+
+        self.assertEqual([response.status_code for response in responses], [200] * 20 + [429])
 
     def test_preview_rejects_unusable_invites_without_disclosing_the_bank(self) -> None:
         invite = self.client.post("/api/v1/team/invite", {}, format="json").data
