@@ -3,6 +3,7 @@ import mimetypes
 import re
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 from django.conf import settings
 from django.core.files.storage import default_storage
@@ -467,21 +468,20 @@ class GenerateInviteView(APIView):
     serializer_class = InviteAcceptSerializer
 
     def get(self, request: Request) -> Response:
-        return Response(self._invite_data(request, current_bank(request)))
+        return Response(self._invite_data(current_bank(request)))
 
     def post(self, request: Request) -> Response:
         bank = current_bank(request)
         TeamService.generate_invite(bank)
-        return Response(self._invite_data(request, bank), status=201)
+        return Response(self._invite_data(bank), status=201)
 
     @staticmethod
-    def _invite_data(request: Request, bank: BankSampah) -> dict[str, Any]:
+    def _invite_data(bank: BankSampah) -> dict[str, Any]:
         token = bank.invite_token or None
-        base_url = request.build_absolute_uri("/")[:-1]
-        public_base = getattr(settings, "PILAH_PUBLIC_APP_URL", "") or base_url
+        origin = (settings.PILAH_WEB_ORIGIN or "https://pilah.live").rstrip("/")
         return {
             "token": token,
-            "invite_url": f"{public_base}/invite/{token}" if token else None,
+            "invite_url": f"{origin}/#/invite/{quote(token, safe='')}" if token else None,
             "expires_at": bank.invite_token_expires if token else None,
         }
 
