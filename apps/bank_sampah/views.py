@@ -387,10 +387,10 @@ class PreviewInviteView(APIView):
     )
     def post(self, request: Request) -> Response:
         serializer = InviteAcceptSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
         try:
+            serializer.is_valid(raise_exception=True)
             bank = BankOnboardingService.redeemable_invite_bank(serializer.validated_data["token"])
-        except ValueError:
+        except (serializers.ValidationError, ValueError):
             return Response({"error": INVALID_INVITE_MESSAGE}, status=400)
         return Response({"bank_sampah_nama": bank.nama})
 
