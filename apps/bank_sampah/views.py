@@ -10,12 +10,15 @@ from django.core.files.storage import default_storage
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.db.models import Q, QuerySet
 from django.http import FileResponse, Http404, HttpRequest
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
+from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -39,6 +42,7 @@ from apps.bank_sampah.serializers import (
     TeamTransferSerializer,
 )
 from apps.bank_sampah.services import (
+    INVALID_INVITE_MESSAGE,
     SELF_REMOVAL_MESSAGE,
     ApprovalService,
     BankOnboardingService,
@@ -364,6 +368,31 @@ class AcceptInviteView(APIView):
         else:
             data["message"] = f"Berhasil bergabung ke Bank Sampah {bank.nama}"
         return Response(data)
+
+
+@method_decorator(never_cache, name="dispatch")
+class PreviewInviteView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "invite_preview"
+    serializer_class = InviteAcceptSerializer
+
+    @extend_schema(
+        responses={
+            200: inline_serializer(
+                name="InvitePreview", fields={"bank_sampah_nama": serializers.CharField()}
+            )
+        }
+    )
+    def post(self, request: Request) -> Response:
+        serializer = InviteAcceptSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            bank = BankOnboardingService.redeemable_invite_bank(serializer.validated_data["token"])
+        except ValueError:
+            return Response({"error": INVALID_INVITE_MESSAGE}, status=400)
+        return Response({"bank_sampah_nama": bank.nama})
 
 
 class TeamView(APIView):

@@ -254,6 +254,7 @@ REST_FRAMEWORK = {
         "resolve_koordinat": "20/min",
         "cari_tempat": "20/min",
         "switch_role": "10/min",
+        "invite_preview": "20/min",
     },
 }
 
