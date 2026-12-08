@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 
 class SentryMonitoringTests(TestCase):
-    def test_enabled_monitoring_uses_environment_and_safe_collection(self):
+    def test_enabled_monitoring_uses_environment_and_safe_collection(self) -> None:
         from config.monitoring import configure_sentry
 
         with (
@@ -30,7 +30,7 @@ class SentryMonitoringTests(TestCase):
         self.assertEqual(options["data_collection"]["cookies"], {"mode": "off"})
         self.assertEqual(options["data_collection"]["http_headers"]["request"], {"mode": "off"})
 
-    def test_query_values_and_local_variables_are_not_collected(self):
+    def test_query_values_and_local_variables_are_not_collected(self) -> None:
         from config.monitoring import configure_sentry
 
         with (
@@ -44,14 +44,14 @@ class SentryMonitoringTests(TestCase):
         self.assertFalse(collection["stack_frame_variables"])
         self.assertFalse(collection["database_query_data"])
 
-    def test_missing_dsn_leaves_monitoring_disabled(self):
+    def test_missing_dsn_leaves_monitoring_disabled(self) -> None:
         from config.monitoring import configure_sentry
 
         with patch.dict(os.environ, {}, clear=True), patch("sentry_sdk.init") as initialize:
             configure_sentry(debug=False)
         initialize.assert_not_called()
 
-    def test_development_samples_all_traces(self):
+    def test_development_samples_all_traces(self) -> None:
         from config.monitoring import configure_sentry
 
         with (
@@ -62,7 +62,7 @@ class SentryMonitoringTests(TestCase):
         self.assertEqual(initialize.call_args.kwargs["traces_sample_rate"], 1.0)
         self.assertEqual(initialize.call_args.kwargs["environment"], "development")
 
-    def test_production_deployment_preserves_monitoring_configuration(self):
+    def test_production_deployment_preserves_monitoring_configuration(self) -> None:
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
