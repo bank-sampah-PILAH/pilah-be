@@ -235,6 +235,7 @@ if DEBUG:
     _RENDERER.append("rest_framework.renderers.BrowsableAPIRenderer")
 
 LOOKUP_THROTTLE_RATE = "20/min"
+INVITE_PREVIEW_THROTTLE_RATE = "20/min"
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": tuple(_RENDERER),
@@ -256,7 +257,7 @@ REST_FRAMEWORK = {
         "resolve_koordinat": LOOKUP_THROTTLE_RATE,
         "cari_tempat": LOOKUP_THROTTLE_RATE,
         "switch_role": "10/min",
-        "invite_preview": LOOKUP_THROTTLE_RATE,
+        "invite_preview": INVITE_PREVIEW_THROTTLE_RATE,
     },
 }
 

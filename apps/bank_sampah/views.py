@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import quote
 
 from django.conf import settings
+from django.core.cache import caches
 from django.core.files.storage import default_storage
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.db.models import Q, QuerySet
@@ -370,11 +371,15 @@ class AcceptInviteView(APIView):
         return Response(data)
 
 
+class InvitePreviewThrottle(ScopedRateThrottle):
+    cache = caches["auth_rate_limit"]
+
+
 @method_decorator(never_cache, name="dispatch")
 class PreviewInviteView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [InvitePreviewThrottle]
     throttle_scope = "invite_preview"
     serializer_class = InviteAcceptSerializer
 
