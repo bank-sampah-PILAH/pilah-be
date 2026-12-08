@@ -53,3 +53,17 @@ controls for query values/local variables; its GREEN passed the focused suite.
 The production deployment regression initially failed for both deployment paths.
 Tests for disabled collection and development sampling were added afterward as
 regressions, not claimed as demonstrated RED cycles.
+
+## Final validation
+
+- Focused monitoring and security suite: 13 tests passed.
+- Ruff lint and formatting checks passed; `git diff --check` passed.
+- Strict mypy for `config/monitoring.py` passed with Django environment configured.
+- Full Django suite: 1,566 tests in 368.809 seconds; 14 failures, 44 errors,
+  11 skips. This is not a green full-suite result on Windows.
+- The seven failing modules were rerun on unchanged staging commit `9cbe9032`:
+  115 tests, the same 14 failures and 44 errors. Failure names matched apart
+  from unittest's full-discovery versus explicit-module loader prefix for the
+  Gunicorn import failure. Failures include Unix-only `fcntl`, POSIX filesystem
+  permissions, and shell/deployment behavior on Windows.
+- No code has been pushed or deployed. Production event collection is unverified.
