@@ -149,6 +149,36 @@ class MembershipRegressionTests(RegressionTestCase):
             200,
         )
 
+    def test_preview_rejects_unusable_invites_without_disclosing_the_bank(self) -> None:
+        invite = self.client.post("/api/v1/team/invite", {}, format="json").data
+        current = self.client.post("/api/v1/team/invite", {}, format="json").data
+        visitor = APIClient()
+        for case, payload, changes in (
+            ("missing", {}, {}),
+            ("malformed", {"token": ["malformed"]}, {}),
+            ("blank", {"token": " "}, {}),
+            ("unknown", {"token": "unrecognized"}, {}),
+            ("revoked", {"token": invite["token"]}, {}),
+            ("expired", {"token": current["token"]}, {"invite_token_expires": timezone.now()}),
+            ("inactive", {"token": current["token"]}, {"is_active": False}),
+            ("pending", {"token": current["token"]}, {"status": "pending"}),
+        ):
+            with self.subTest(case=case):
+                type(self.bank).objects.filter(pk=self.bank.pk).update(
+                    **{
+                        "invite_token_expires": current["expires_at"],
+                        "is_active": True,
+                        "status": "active",
+                        **changes,
+                    },
+                )
+                response = visitor.post("/api/v1/invites/preview", payload, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.json(), {"error": "Tautan undangan tidak valid atau sudah kedaluwarsa"}
+                )
+                self.assertIn("no-store", response["Cache-Control"])
+
     @override_settings(
         PILAH_WEB_ORIGIN="https://web.example.test",
         ALLOWED_HOSTS=["attacker.example.test"],
