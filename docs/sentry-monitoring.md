@@ -66,4 +66,4 @@ regressions, not claimed as demonstrated RED cycles.
   from unittest's full-discovery versus explicit-module loader prefix for the
   Gunicorn import failure. Failures include Unix-only `fcntl`, POSIX filesystem
   permissions, and shell/deployment behavior on Windows.
-- No code has been pushed or deployed. Production event collection is unverified.
+- At local verification time, no code had been pushed or deployed. Production event collection remains unverified until deployment.
