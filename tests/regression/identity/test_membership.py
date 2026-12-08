@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from django.test import override_settings
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from tests.regression.helpers import RegressionTestCase
 
@@ -130,6 +131,23 @@ class MembershipRegressionTests(RegressionTestCase):
         self.auth_as(self.user)
         members = self.client.get("/api/v1/team")
         self.assertEqual(len(members.data["members"]), 2)
+
+    def test_anonymous_preview_only_reads_the_bank_name(self) -> None:
+        generated = self.client.post("/api/v1/team/invite", {}, format="json")
+        token = generated.data["token"]
+        visitor = APIClient()
+        for _ in range(2):
+            response = visitor.post("/api/v1/invites/preview", {"token": token}, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"bank_sampah_nama": self.bank.nama})
+            self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(self.client.get("/api/v1/team/invite").data, generated.data)
+        self.assertEqual(len(self.client.get("/api/v1/team").data["members"]), 1)
+        self.auth_as(self.fresh_pengelola("preview-then-join@example.com"))
+        self.assertEqual(
+            self.client.post("/api/v1/invites/accept", {"token": token}, format="json").status_code,
+            200,
+        )
 
     @override_settings(
         PILAH_WEB_ORIGIN="https://web.example.test",
