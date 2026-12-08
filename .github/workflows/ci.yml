@@ -31,6 +31,9 @@ env:
   DJANGO_DEBUG: "true"
   DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
   PILAH_ALLOW_FAKE_GOOGLE_TOKEN: "true"
+  # Invite endpoint tests use an explicit origin; runtime
+  # intentionally fails closed.
+  PILAH_WEB_ORIGIN: https://web.example.test
   CORS_ALLOW_ALL_ORIGINS: "true"
 
 jobs:

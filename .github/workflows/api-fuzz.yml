@@ -31,6 +31,7 @@ env:
   DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
   DJANGO_SETTINGS_MODULE: config.settings
   PILAH_ALLOW_FAKE_GOOGLE_TOKEN: "true"
+  PILAH_WEB_ORIGIN: https://web.example.test
   CORS_ALLOW_ALL_ORIGINS: "true"
   DB_ENGINE: django.db.backends.sqlite3
   # File-based scratch DB, not :memory: — the server runs in a separate
