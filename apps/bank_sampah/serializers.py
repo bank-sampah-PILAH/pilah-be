@@ -251,8 +251,10 @@ class TeamMemberSerializer(serializers.ModelSerializer[Model]):
 
 
 class InviteAcceptSerializer(serializers.Serializer[Any]):
-    token = serializers.CharField(required=False, allow_blank=True)
-    invite_token = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    token = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    invite_token = serializers.CharField(
+        required=False, allow_blank=True, max_length=120, write_only=True
+    )
 
     def validate(self, attrs: Mapping[str, Any]) -> dict[str, Any]:
         mutable = dict(attrs)
