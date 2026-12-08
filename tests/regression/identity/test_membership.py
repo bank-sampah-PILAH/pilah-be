@@ -7,6 +7,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.bank_sampah.serializers import InviteAcceptSerializer
 from apps.bank_sampah.views import PreviewInviteView
 from tests.regression.helpers import RegressionTestCase
 
@@ -168,6 +169,12 @@ class MembershipRegressionTests(RegressionTestCase):
         ]
 
         self.assertEqual([response.status_code for response in responses], [200] * 20 + [429])
+
+    def test_invite_serializer_rejects_tokens_longer_than_the_model_field(self) -> None:
+        for field in ("token", "invite_token"):
+            with self.subTest(field=field):
+                serializer = InviteAcceptSerializer(data={field: "x" * 121})
+                self.assertFalse(serializer.is_valid())
 
     def test_preview_rejects_unusable_invites_without_disclosing_the_bank(self) -> None:
         invite = self.client.post("/api/v1/team/invite", {}, format="json").data
