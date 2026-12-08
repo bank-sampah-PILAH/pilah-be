@@ -23,7 +23,11 @@ def configure_sentry(*, debug: bool) -> None:
         data_collection={
             "user_info": False,
             "http_bodies": [],
+            "url_query_params": {"mode": "off"},
+            "stack_frame_variables": False,
+            "database_query_data": False,
             "cookies": {"mode": "off"},
-            "http_headers": {"request": {"mode": "off"}, "response": {"mode": "off"}},
+            "http_headers": {"request": {"mode": "off"}},
         },
     )
+
