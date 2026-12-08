@@ -502,17 +502,23 @@ class GenerateInviteView(APIView):
     serializer_class = InviteAcceptSerializer
 
     def get(self, request: Request) -> Response:
-        return Response(self._invite_data(current_bank(request)))
+        origin = settings.PILAH_WEB_ORIGIN
+        if not origin:
+            return Response({"error": "Tautan undangan sementara tidak tersedia."}, status=503)
+        return Response(self._invite_data(current_bank(request), origin))
 
     def post(self, request: Request) -> Response:
+        origin = settings.PILAH_WEB_ORIGIN
+        if not origin:
+            return Response({"error": "Tautan undangan sementara tidak tersedia."}, status=503)
         bank = current_bank(request)
         TeamService.generate_invite(bank)
-        return Response(self._invite_data(bank), status=201)
+        return Response(self._invite_data(bank, origin), status=201)
 
     @staticmethod
-    def _invite_data(bank: BankSampah) -> dict[str, Any]:
+    def _invite_data(bank: BankSampah, origin: str) -> dict[str, Any]:
         token = bank.invite_token or None
-        origin = (settings.PILAH_WEB_ORIGIN or "https://pilah.live").rstrip("/")
+        origin = origin.rstrip("/")
         return {
             "token": token,
             "invite_url": f"{origin}/#/invite/{quote(token, safe='')}" if token else None,

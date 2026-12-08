@@ -33,15 +33,17 @@ list. If using the backend callback flow, register this redirect URI:
 https://pilah-be-staging.fly.dev/api/v1/auth/google/callback
 ```
 
-New invite links open `/#/invite/<token>` directly on `PILAH_WEB_ORIGIN`
-(`https://pilah-web-staging.fly.dev`). They do not use `PILAH_PUBLIC_APP_URL`.
-Previously shared backend `/invite/<token>` links still redirect browsers to
-that web origin. Older `/invite?token=...` links remain supported by the native
-app; browser fallback does not forward their query tokens.
-This origin is configured in `fly.toml`; never construct the redirect destination
-from the request host. Keep
-`PILAH_ALLOW_FAKE_GOOGLE_TOKEN=false` and `DJANGO_DEBUG=false`; web hosting does
-not enable demo login.
+Generated invite links and legacy backend `/invite/<token>` redirects use
+`PILAH_WEB_ORIGIN` (`https://pilah-web-staging.fly.dev`), configured in
+`fly.toml`. If it is missing, invite GET/POST and legacy redirects return 503;
+failed generation does not rotate a token. `PILAH_PUBLIC_APP_URL` only defaults
+`CSRF_TRUSTED_ORIGINS` when that setting is unset; it is not an invite-link
+base. New web-origin links intentionally open in the browser on Android;
+previously shared backend-host links retain the native app-link behavior. Older
+`/invite?token=...` links remain supported by the native app; browser fallback
+does not forward their query tokens. Never construct a redirect destination
+from the request host. Keep `PILAH_ALLOW_FAKE_GOOGLE_TOKEN=false` and
+`DJANGO_DEBUG=false`; web hosting does not enable demo login.
 
 ## Required Secrets and Seed Variables
 

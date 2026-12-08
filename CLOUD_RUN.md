@@ -43,14 +43,18 @@ services when configuring a deployment.
    must equal backend `GOOGLE_CLIENT_ID`. If using the backend callback flow,
    register `<backend-url>/api/v1/auth/google/callback` as the redirect URI.
 
-New invite links open `PILAH_WEB_ORIGIN/#/invite/<token>` directly (production:
-`https://pilah.live`). They do not use `PILAH_PUBLIC_APP_URL` or the frontend
-`BASE_URL_PROD` (the backend origin). Previously shared backend
-`/invite/<token>` links still redirect browsers to the canonical web origin.
-Older `/invite?token=...` links remain supported by the native app, but the
-browser fallback does not forward their query tokens. The production workflow
-passes the repository variables to Cloud Run and validates their email values
-before deployment. Keep fake tokens and Django debug **false**.
+Generated invite links and legacy backend `/invite/<token>` redirects both use
+`PILAH_WEB_ORIGIN` (production is configured as `https://pilah.live`). If it is
+missing, invite GET/POST and legacy redirects return 503; a failed POST does not
+create or rotate a token. `PILAH_PUBLIC_APP_URL` only defaults
+`CSRF_TRUSTED_ORIGINS` when that setting is unset; it is not an invite-link or
+frontend `BASE_URL_PROD` (the backend origin). New web-origin links
+intentionally open in the browser on Android; previously shared backend-host
+links retain the native app-link behavior. Older `/invite?token=...` links
+remain supported by the native app, but the browser fallback does not forward
+their query tokens. The production workflow passes the repository variables to
+Cloud Run and validates their email values before deployment. Keep fake tokens
+and Django debug **false**.
 
 ## Production account bootstrap and review seed
 

@@ -172,7 +172,9 @@ Auth and app variables:
 ```env
 GOOGLE_CLIENT_ID=
 PILAH_ALLOW_FAKE_GOOGLE_TOKEN=false
+# Default for CSRF_TRUSTED_ORIGINS only; not used to build invite links.
 PILAH_PUBLIC_APP_URL=https://pilah.example.com
+# Required invite/legacy-redirect origin; no production fallback is used.
 PILAH_WEB_ORIGIN=https://web.example.com
 PILAH_SUPERADMIN_EMAILS=admin@example.com,another-admin@example.com
 PILAH_REVIEW_SUPERADMIN_EMAILS=pilah.superadmin@pilah.com
@@ -302,13 +304,16 @@ allow multiple dashboard hosts for CORS and CSRF. Include the canonical origin.
 If the list is unset, deployment allows only the canonical origin. Add each
 dashboard origin to the Google Web OAuth client's Authorized JavaScript
 origins. Backend `GOOGLE_CLIENT_ID` must match frontend `GOOGLE_SERVER_CLIENT_ID`.
-New invite links open `/#/invite/<token>` directly on `PILAH_WEB_ORIGIN`, or
-`https://pilah.live` when unset. `PILAH_PUBLIC_APP_URL` is no longer used to
-build invite links. Previously shared backend `/invite/<token>` links still
-redirect browsers to the configured web origin. Older `/invite?token=...`
-links remain supported by the native app; browser fallback does not forward
-those query tokens. See [Cloud Run](CLOUD_RUN.md) for first-deploy URL ordering
-and IAM, and [Fly staging](FLY_STAGING.md) for its configured origin.
+Both generated invite links and legacy backend `/invite/<token>` redirects use
+`PILAH_WEB_ORIGIN`. It is required: without it, invite GET/POST and legacy
+redirects return 503, and a failed POST does not create or rotate a token.
+`PILAH_PUBLIC_APP_URL` only supplies the default for `CSRF_TRUSTED_ORIGINS`
+when that setting is unset; it is not an invite-link or API base. New web-origin
+links intentionally open in the browser on Android; previously shared links to
+the backend host retain the native app-link behavior. Older `/invite?token=...` links
+remain supported by the native app; browser fallback does not forward those
+query tokens. See [Cloud Run](CLOUD_RUN.md) for first-deploy URL ordering and
+IAM, and [Fly staging](FLY_STAGING.md) for its configured origin.
 
 Production deployment on `main` automatically runs `bootstrap_superadmins` and
 the production demo seed in Cloud Run Jobs with the service's image, DB
