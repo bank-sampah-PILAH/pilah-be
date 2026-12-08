@@ -24,3 +24,14 @@ class SentryMonitoringTests(TestCase):
         self.assertEqual(options["data_collection"]["cookies"], {"mode": "off"})
         self.assertEqual(options["data_collection"]["http_headers"]["request"], {"mode": "off"})
 
+
+    def test_query_values_and_local_variables_are_not_collected(self):
+        from config.monitoring import configure_sentry
+
+        with patch.dict(os.environ, {"SENTRY_DSN": "https://public@example.test/1"}, clear=True), patch("sentry_sdk.init") as initialize:
+            configure_sentry(debug=True)
+
+        collection = initialize.call_args.kwargs["data_collection"]
+        self.assertEqual(collection["url_query_params"], {"mode": "off"})
+        self.assertFalse(collection["stack_frame_variables"])
+        self.assertFalse(collection["database_query_data"])
