@@ -234,6 +234,8 @@ _RENDERER = ["rest_framework.renderers.JSONRenderer"]
 if DEBUG:
     _RENDERER.append("rest_framework.renderers.BrowsableAPIRenderer")
 
+LOOKUP_THROTTLE_RATE = "20/min"
+
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": tuple(_RENDERER),
     "DEFAULT_AUTHENTICATION_CLASSES": ("shared_kernel.authentication.RoleJWTAuthentication",),
@@ -251,10 +253,10 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "statement_pdf": "10/min",
         "password_login": "5/min",
-        "resolve_koordinat": "20/min",
-        "cari_tempat": "20/min",
+        "resolve_koordinat": LOOKUP_THROTTLE_RATE,
+        "cari_tempat": LOOKUP_THROTTLE_RATE,
         "switch_role": "10/min",
-        "invite_preview": "20/min",
+        "invite_preview": LOOKUP_THROTTLE_RATE,
     },
 }
 
