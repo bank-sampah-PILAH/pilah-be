@@ -43,15 +43,14 @@ services when configuring a deployment.
    must equal backend `GOOGLE_CLIENT_ID`. If using the backend callback flow,
    register `<backend-url>/api/v1/auth/google/callback` as the redirect URI.
 
-`PILAH_PUBLIC_APP_URL` remains the invite-link base and is distinct from
-`PILAH_WEB_ORIGIN` (trusted browser origin) and the frontend `BASE_URL_PROD`
-(backend origin only; mobile request paths include `/api/v1`). Keep the invite
-base on the backend host for Android App Links. New `/invite/<token>` links
-redirect to `PILAH_WEB_ORIGIN/#/invite/<token>`; older `/invite?token=...` links
-remain supported by the native app, but their query token is not forwarded by the
-browser fallback. The production workflow passes these repository variables
-to Cloud Run and validates their email values before deployment. Keep fake
-tokens and Django debug **false**.
+New invite links open `PILAH_WEB_ORIGIN/#/invite/<token>` directly (production:
+`https://pilah.live`). They do not use `PILAH_PUBLIC_APP_URL` or the frontend
+`BASE_URL_PROD` (the backend origin). Previously shared backend
+`/invite/<token>` links still redirect browsers to the canonical web origin.
+Older `/invite?token=...` links remain supported by the native app, but the
+browser fallback does not forward their query tokens. The production workflow
+passes the repository variables to Cloud Run and validates their email values
+before deployment. Keep fake tokens and Django debug **false**.
 
 ## Production account bootstrap and review seed
 
@@ -233,7 +232,6 @@ Set these before production use:
   runtime service account access. Never add its value to GitHub variables or
   source control.
 - `CORS_ALLOW_ALL_ORIGINS=false`; both deploy paths enforce explicit origins.
-- `PILAH_PUBLIC_APP_URL` to the public app or API URL used for invite links.
 - `WHATSAPP_GATEWAY_URL` and `WHATSAPP_GATEWAY_TOKEN` if WhatsApp sending is enabled.
 
 The deploy workflow and script provide the review password through Secret

@@ -33,12 +33,11 @@ list. If using the backend callback flow, register this redirect URI:
 https://pilah-be-staging.fly.dev/api/v1/auth/google/callback
 ```
 
-`PILAH_PUBLIC_APP_URL` is the invite-link base, not the CORS origin or frontend
-API base; it remains `https://pilah-be-staging.fly.dev` in `fly.toml` so Android
-App Links continue to open the app. New `/invite/<token>` links redirect in the
-browser to the Flutter hash path `/#/invite/<token>` on `PILAH_WEB_ORIGIN`
-(`https://pilah-web-staging.fly.dev`). Older `/invite?token=...` links remain
-supported by the native app; browser fallback does not forward their query token.
+New invite links open `/#/invite/<token>` directly on `PILAH_WEB_ORIGIN`
+(`https://pilah-web-staging.fly.dev`). They do not use `PILAH_PUBLIC_APP_URL`.
+Previously shared backend `/invite/<token>` links still redirect browsers to
+that web origin. Older `/invite?token=...` links remain supported by the native
+app; browser fallback does not forward their query tokens.
 This origin is configured in `fly.toml`; never construct the redirect destination
 from the request host. Keep
 `PILAH_ALLOW_FAKE_GOOGLE_TOKEN=false` and `DJANGO_DEBUG=false`; web hosting does
