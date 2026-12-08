@@ -39,6 +39,27 @@ class MembershipRegressionTests(RegressionTestCase):
         self.assertEqual(self.bank.invite_token, generated.data["token"])
         self.assertEqual(self.bank.invite_token_expires, expiry)
 
+    @override_settings(PILAH_PUBLIC_APP_URL="https://api.example.test")
+    def test_team_invite_links_go_directly_to_web(self) -> None:
+        for configured, expected in (
+            ("https://web.example.test/", "https://web.example.test"),
+            ("", "https://pilah.live"),
+        ):
+            with self.subTest(origin=configured), self.settings(PILAH_WEB_ORIGIN=configured):
+                generated = self.client.post("/api/v1/team/invite", {}, format="json")
+                self.assertEqual(generated.status_code, 201)
+                self.assertEqual(
+                    generated.data["invite_url"],
+                    f"{expected}/#/invite/{generated.data['token']}",
+                )
+                self.bank.invite_token = "legacy+token?#/%"
+                self.bank.save(update_fields=["invite_token"])
+                current = self.client.get("/api/v1/team/invite")
+                self.assertEqual(current.status_code, 200)
+                self.assertEqual(
+                    current.data["invite_url"], f"{expected}/#/invite/legacy%2Btoken%3F%23%2F%25"
+                )
+
     def test_invite_replacement_invalidates_previous_token(self) -> None:
         original = self.client.post("/api/v1/team/invite", {}, format="json")
         replacement = self.client.post("/api/v1/team/invite", {}, format="json")
