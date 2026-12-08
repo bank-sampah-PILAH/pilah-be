@@ -1,10 +1,10 @@
 import os
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from unittest import TestCase
 
 
-class SentryMonitoringTests(SimpleTestCase):
+class SentryMonitoringTests(TestCase):
     def test_enabled_monitoring_uses_environment_and_safe_collection(self):
         from config.monitoring import configure_sentry
 
@@ -23,3 +23,4 @@ class SentryMonitoringTests(SimpleTestCase):
         self.assertEqual(options["data_collection"]["http_bodies"], [])
         self.assertEqual(options["data_collection"]["cookies"], {"mode": "off"})
         self.assertEqual(options["data_collection"]["http_headers"]["request"], {"mode": "off"})
+
