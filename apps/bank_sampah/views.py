@@ -3,18 +3,23 @@ import mimetypes
 import re
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 from django.conf import settings
+from django.core.cache import caches
 from django.core.files.storage import default_storage
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.db.models import Q, QuerySet
 from django.http import FileResponse, Http404, HttpRequest
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
+from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -38,6 +43,7 @@ from apps.bank_sampah.serializers import (
     TeamTransferSerializer,
 )
 from apps.bank_sampah.services import (
+    INVALID_INVITE_MESSAGE,
     SELF_REMOVAL_MESSAGE,
     ApprovalService,
     BankOnboardingService,
@@ -365,6 +371,35 @@ class AcceptInviteView(APIView):
         return Response(data)
 
 
+class InvitePreviewThrottle(ScopedRateThrottle):
+    cache = caches["auth_rate_limit"]
+
+
+@method_decorator(never_cache, name="dispatch")
+class PreviewInviteView(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [InvitePreviewThrottle]
+    throttle_scope = "invite_preview"
+    serializer_class = InviteAcceptSerializer
+
+    @extend_schema(
+        responses={
+            200: inline_serializer(
+                name="InvitePreview", fields={"bank_sampah_nama": serializers.CharField()}
+            )
+        }
+    )
+    def post(self, request: Request) -> Response:
+        serializer = InviteAcceptSerializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+            bank = BankOnboardingService.redeemable_invite_bank(serializer.validated_data["token"])
+        except (serializers.ValidationError, ValueError):
+            return Response({"error": INVALID_INVITE_MESSAGE}, status=400)
+        return Response({"bank_sampah_nama": bank.nama})
+
+
 class TeamView(APIView):
     permission_classes = [IsActivePengelola]
     serializer_class = TeamMemberSerializer
@@ -467,21 +502,26 @@ class GenerateInviteView(APIView):
     serializer_class = InviteAcceptSerializer
 
     def get(self, request: Request) -> Response:
-        return Response(self._invite_data(request, current_bank(request)))
+        origin = settings.PILAH_WEB_ORIGIN
+        if not origin:
+            return Response({"error": "Tautan undangan sementara tidak tersedia."}, status=503)
+        return Response(self._invite_data(current_bank(request), origin))
 
     def post(self, request: Request) -> Response:
+        origin = settings.PILAH_WEB_ORIGIN
+        if not origin:
+            return Response({"error": "Tautan undangan sementara tidak tersedia."}, status=503)
         bank = current_bank(request)
         TeamService.generate_invite(bank)
-        return Response(self._invite_data(request, bank), status=201)
+        return Response(self._invite_data(bank, origin), status=201)
 
     @staticmethod
-    def _invite_data(request: Request, bank: BankSampah) -> dict[str, Any]:
+    def _invite_data(bank: BankSampah, origin: str) -> dict[str, Any]:
         token = bank.invite_token or None
-        base_url = request.build_absolute_uri("/")[:-1]
-        public_base = getattr(settings, "PILAH_PUBLIC_APP_URL", "") or base_url
+        origin = origin.rstrip("/")
         return {
             "token": token,
-            "invite_url": f"{public_base}/invite/{token}" if token else None,
+            "invite_url": f"{origin}/#/invite/{quote(token, safe='')}" if token else None,
             "expires_at": bank.invite_token_expires if token else None,
         }
 

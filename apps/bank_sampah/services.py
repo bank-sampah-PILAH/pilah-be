@@ -20,6 +20,7 @@ from apps.notification.api import DEFAULT_WA_TEMPLATE, queue_push
 PENDING_ONLY_MESSAGE = "Hanya pengajuan berstatus menunggu yang dapat diproses"
 PENGURUS_NOT_FOUND_MESSAGE = "Pengurus tidak ditemukan di bank sampah ini"
 SELF_REMOVAL_MESSAGE = "Tidak dapat mengeluarkan diri sendiri dari bank sampah"
+INVALID_INVITE_MESSAGE = "Tautan undangan tidak valid atau sudah kedaluwarsa"
 
 
 class IncompleteTeamProfile(LookupError):
@@ -139,16 +140,21 @@ class BankOnboardingService:
         return bank
 
     @staticmethod
-    @transaction.atomic
-    def accept_invite(user: User, token: str) -> tuple[BankSampah, str]:
-        lock_for_onboarding(user)
+    def redeemable_invite_bank(token: str) -> BankSampah:
         bank = BankSampah.objects.filter(
             invite_token=token, invite_token_expires__gt=timezone.now()
         ).first()
         if not bank:
-            raise ValueError("Tautan undangan tidak valid atau sudah kedaluwarsa")
+            raise ValueError(INVALID_INVITE_MESSAGE)
         if bank.status != BankSampah.Status.ACTIVE or not bank.is_active:
             raise ValueError("Undangan tidak dapat digunakan karena bank sampah tidak aktif")
+        return bank
+
+    @staticmethod
+    @transaction.atomic
+    def accept_invite(user: User, token: str) -> tuple[BankSampah, str]:
+        lock_for_onboarding(user)
+        bank = BankOnboardingService.redeemable_invite_bank(token)
         if not BankOnboardingService._may_become_pengurus(user):
             raise PermissionError("Hanya pengelola atau nasabah yang dapat menerima undangan")
         if user.bank_sampah_id == bank.id:

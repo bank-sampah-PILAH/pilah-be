@@ -31,6 +31,7 @@ from apps.bank_sampah.views import (
     BankSampahMeView,
     CariTempatView,
     GenerateInviteView,
+    PreviewInviteView,
     RegisterBankSampahView,
     ResolveKoordinatView,
     SuperAdminBankSampahViewSet,
@@ -143,6 +144,7 @@ urlpatterns = [
     path("onboarding/bank-sampah", RegisterBankSampahView.as_view(), name="onboarding-bank-sampah"),
     path("onboarding/nasabah", RegisterNasabahView.as_view(), name="onboarding-nasabah"),
     path("invites/accept", AcceptInviteView.as_view(), name="invite-accept"),
+    path("invites/preview", PreviewInviteView.as_view(), name="invite-preview"),
     path("bank-sampah/invite/join", AcceptInviteView.as_view(), name="bank-sampah-invite-join"),
     path("bank-sampah/me", BankSampahMeView.as_view(), name="bank-sampah-me"),
     path(
