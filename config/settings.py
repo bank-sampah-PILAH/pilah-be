@@ -8,6 +8,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils.crypto import get_random_string
 from dotenv import load_dotenv
 
+from config.monitoring import configure_sentry
 from shared_kernel.http_headers import HEADER_PERMINTAAN_KUSTOM, HEADER_RESPONS_TEREKSPOS
 
 load_dotenv()
@@ -401,3 +402,7 @@ TWILIO_API_KEY_SECRET = os.getenv("TWILIO_API_KEY_SECRET", "")
 TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM", "")
 TWILIO_MESSAGING_SERVICE_SID = os.getenv("TWILIO_MESSAGING_SERVICE_SID", "")
 TWILIO_CONTENT_SID = os.getenv("TWILIO_CONTENT_SID", "")
+
+
+# Disabled unless SENTRY_DSN is configured for this environment.
+configure_sentry(debug=DEBUG)
